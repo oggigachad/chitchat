@@ -1,74 +1,73 @@
-# ChitChat Platform
+<div align="center">
 
-**Jury & architecture guide: tested, explained, basic to advanced**
+<h1 style="border-bottom: none">
+    <b><a href="https://github.com/oggigachad/chitchat">ChitChat</a></b><br />
+    Connect, Chat, Call and Collaborate All at Once
+    <br>
+</h1>
+<p align="center">
+  A real-time social, encrypted messaging, WebRTC calling, and team collaboration platform. <br />
+  One unified workspace for communities, creators, and teams.
+</p>
 
-One real-time social, messaging, WebRTC calling, and team collaboration platform.
+<br/>
 
-## **Repository:** [github.com/oggigachad/chitchat](https://github.com/oggigachad/chitchat)
+<div align="center">
+    <a href="https://github.com/oggigachad/chitchat">Repository</a> |
+    <a href="#features">Features</a> |
+    <a href="#system-architecture">Architecture</a> |
+    <a href="#self-host">Self-Host</a> |
+    <a href="IMPLICIT_STATE_MACHINES.md">State Machines</a>
+</div>
+<br/>
 
-Stack: Django REST Framework + Daphne ASGI + Socket.IO, PostgreSQL 16, Redis 7, MinIO (S3), RabbitMQ + Celery, Apache Kafka, OpenSearch, ClamAV, LiveKit / Coturn (WebRTC), React 18 + Vite + Tailwind CSS.
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![React](https://img.shields.io/badge/React-18.3-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
+[![Django](https://img.shields.io/badge/Django-REST%20%2B%20Daphne-092E20?style=flat-square&logo=django&logoColor=white)](https://www.djangoproject.com/)
+[![Socket.IO](https://img.shields.io/badge/Socket.IO-Realtime-010101?style=flat-square&logo=socket.io&logoColor=white)](https://socket.io/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 
-## What is inside
+</div>
 
-- [Part 0. The pitch and a 3-minute demo script](#part-0-the-pitch-and-a-3-minute-demo-script)
-- [Part 1. What we built and verified](#part-1-what-we-built-and-verified)
-- [Part 2. Core screens and capabilities](#part-2-core-screens-and-capabilities)
-- [Part 3. Design diagrams drawn from the code](#part-3-design-diagrams-drawn-from-the-code)
-- [Part 4. Jury questions and answers, from basic to advanced](#part-4-jury-questions-and-answers)
-- [Part 5. Before-demo checklist and numbers to remember](#part-5-before-demo-checklist-and-numbers-to-remember)
-- [Appendix. API routes & glossary](#appendix)
-- [Running the project](#running-the-project)
+<br />
+<div align="center">
+<em>Social feeds, real-time chat, WebRTC calls, cloud drive, and team workspaces — hyper-merged in ChitChat.</em>
+</div>
+<br />
+
+## What is ChitChat
+
+[ChitChat](https://github.com/oggigachad/chitchat) is an all-in-one social, messaging, and collaboration platform. Instead of juggling separate apps for social posts, short-form video reels, encrypted DMs, audio/video calls, cloud storage, and Kanban/whiteboard workspaces, ChitChat brings them together into a single real-time web application backed by PostgreSQL, Redis, MinIO, Kafka, OpenSearch, and ClamAV.
+
+## Features
+
+**Social Feed, 24h Stories & ChitClips Reels**
+
+- Share photo and video posts with Instagram-style CSS filters, adjustments, locations, and collaborator tags.
+- Post 24-hour Stories (with a 60-second video limit), organize permanent Story Highlights, post music-backed Notes, and swipe through vertical ChitClips reels.
+
+**Real-Time Messaging & Privacy Gates**
+
+- Direct, Group, Community (multi-channel), and Secret chats powered by Socket.IO and Redis Pub/Sub.
+- Follower-based Message Request inbox for non-followers, typing indicators, emoji reactions, replies, edits, forwarding, pinned messages, and 1-click `#task` conversion to the Kanban board.
+
+**WebRTC Audio & Video Call Studio**
+
+- Peer-to-peer audio and video calls with Coturn/STUN NAT traversal, incoming call Accept/Decline banners, and automatic missed/ended call logs in chat.
+- Live video filters (`Warm`, `Cool`, `B&W`, `Vintage`, `Vivid`), screen sharing (`replaceTrack`), Push-to-Talk (`Space`), and floating reactions.
+
+**AirDrop Nearby Radar & Live QR Scanner**
+
+- Discover nearby active ChitChat users in real time over Socket.IO radar or Web Bluetooth, or scan a profile QR code with your camera to follow instantly.
+
+**Workspaces & ClamAV-Protected Cloud Drive**
+
+- 4-column Kanban task boards, auto-saved live collaborative notes, real-time HTML5 whiteboard, group calendar, announcements, and chat keyword automations.
+- MinIO S3-compatible Cloud Drive with 50 MB uploads, extension allowlisting, and synchronous + asynchronous Celery ClamAV antivirus scanning.
 
 ---
 
-## Part 0. The pitch and a 3-minute demo script
-
-### 30-second pitch
-
-> Modern communities and teams bounce between five different apps: one for social posts and short-form video, one for encrypted chat, one for video calls, one for cloud files, and another for Kanban boards and whiteboards. **ChitChat** unifies all five in one real-time platform. Users sign up with passwordless 6-digit OTP or magic links, share posts, 24-hour stories, and ChitClips reels, message over Socket.IO with message-request privacy gates, jump into peer-to-peer WebRTC audio/video calls with live filters and screen sharing, and collaborate on Kanban boards, shared notes, and live whiteboards—backed by PostgreSQL, Redis, MinIO, Kafka, OpenSearch, ClamAV, and Celery.
-
-### 3-minute demo script
-
-| Time | Show | Say |
-| :--- | :--- | :--- |
-| 0:00 | Landing & Auth | "ChitChat is a unified social, messaging, WebRTC calling, and workspace platform." |
-| 0:20 | Sign-up / OTP & Onboarding | "Users verify via 6-digit OTP or magic link, pick Public or Private privacy, and set their location." |
-| 0:45 | Social Feed, Stories & ChitClips | "Posts with filters, 24h stories with 60s video limit, Highlights, and vertical ChitClips reels." |
-| 1:15 | Real-Time Chat & Message Requests | "Direct, Group, Community, and Secret chats with typing indicators, reactions, and follower-based request gates." |
-| 1:45 | WebRTC Audio/Video Call Studio | "1-click audio/video calls from chat with live video filters, screen sharing, push-to-talk, and call logs in chat." |
-| 2:15 | Workspaces & Cloud Drive | "Live Kanban boards, auto-saved shared docs, real-time whiteboard, and ClamAV-scanned MinIO cloud storage." |
-| 2:45 | Close | "Event-driven architecture: Transactional Outbox → Kafka → OpenSearch, Redis Pub/Sub, and atomic PostgreSQL locks." |
-
----
-
-## Part 1. What we built and verified
-
-| `0` issues | `2083` modules | `18` state machines | `70+` endpoints |
-| :---: | :---: | :---: | :---: |
-| `manage.py check` clean | `tsc -b && vite build` clean | Audited & hardened in [IMPLICIT_STATE_MACHINES.md](IMPLICIT_STATE_MACHINES.md) | REST routes under `/api/` + Socket.IO ASGI |
-
-### Verification summary
-
-1. **Django System Check (`python django_backend/manage.py check`)**: 0 issues across all models, views, Celery tasks, and Socket.IO handlers.
-2. **TypeScript + Vite Production Build (`tsc -b && vite build`)**: 2,083 modules transformed cleanly with route/component code-splitting (`Dashboard`, `CallStudio`, `MessagingView`, `UserProfile`, `ChitClips`, `ProductivityHub`, `CloudDrive`, `AirDropQRScanner`).
-3. **State-Machine Hardening**: Audited 18 implicit state machines across auth, WebRTC calls, messaging, social graph, uploads, and outbox relay—fixing magic-link spinner traps, symmetric call hangup/decline propagation, Push-to-Talk WebRTC track sync, atomic `select_for_update()` follow/block transactions, ClamAV infected-file DB cleanup, and `skip_locked=True` Kafka outbox relaying.
-
----
-
-## Part 2. Core screens and capabilities
-
-- **Authentication & Security Center**: Password, passwordless 6-digit OTP, magic links, Supabase sync, multi-account switcher, active session revocation, and login IP/geolocation audit alerts.
-- **Social Feed, Stories & ChitClips**: Image/video posts with Instagram-style CSS filters and adjustments, 24-hour stories (60s video cap), Story Highlights, Notes with Spotify/music links, saved collections, and vertical swipeable ChitClips reels.
-- **Real-Time Messaging**: Direct, Group, Community (multi-channel), and Secret chats; message request inbox for non-followers; reply, edit, forward, pin, emoji reactions, file attachments, and `#task` conversion to Kanban.
-- **WebRTC Call Studio**: Peer-to-peer audio and video calls via Coturn/STUN, incoming call banner with Accept/Decline (auto-logging missed/ended calls to chat), screen sharing (`replaceTrack`), live video filters (`Warm`, `Cool`, `B&W`, `Vintage`, `Vivid`), Push-to-Talk, and live reactions.
-- **AirDrop Nearby & QR Scanner**: Real-time Socket.IO nearby radar, Web Bluetooth device discovery, and live camera QR scanning to follow users instantly.
-- **Productivity Hub & Cloud Drive**: 4-column Kanban board, auto-saved live collaborative notes, real-time HTML5 whiteboard, calendar events, announcements, chat automations, and MinIO-backed Cloud Drive with ClamAV antivirus scanning.
-
----
-
-## Part 3. Design diagrams drawn from the code
-
-### System architecture
+## System Architecture
 
 ```mermaid
 flowchart LR
@@ -105,7 +104,7 @@ flowchart LR
   CEL --> AV
 ```
 
-### End-to-end call & WebRTC signaling
+### End-to-End Call & WebRTC Signaling
 
 ```mermaid
 sequenceDiagram
@@ -130,91 +129,17 @@ sequenceDiagram
 
 ---
 
-## Part 4. Jury questions and answers
+## Upstreams & Tech Stack
 
-<details>
-<summary>🟢 <b>Q1. What problem does ChitChat solve?</b></summary>
-
-ChitChat combines social networking (feed, stories, reels), real-time messaging, WebRTC audio/video calling, cloud file sharing, and team productivity (Kanban, shared docs, whiteboard) into a single cohesive platform backed by production-grade infrastructure.
-</details>
-
-<details>
-<summary>🟢 <b>Q2. Why use both Django REST Framework and Socket.IO?</b></summary>
-
-Django REST Framework handles authenticated CRUD, PostgreSQL transactions, file uploads, and JWT validation, while Socket.IO (mounted on Daphne ASGI with Redis Pub/Sub) delivers sub-second real-time events: chat messages, typing indicators, presence, WebRTC SDP/ICE signaling, live whiteboard strokes, and AirDrop radar.
-</details>
-
-<details>
-<summary>🟠 <b>Q3. How do you guarantee events reach Kafka and OpenSearch reliably?</b></summary>
-
-`emit_event_sync` persists domain events into the `TransactionalOutbox` table in PostgreSQL. A Celery Beat task (`relay_transactional_outbox`) uses `transaction.atomic()` with `select_for_update(skip_locked=True)` to publish batches to Apache Kafka without duplicate delivery, and the Kafka consumer indexes documents into OpenSearch.
-</details>
-
-<details>
-<summary>🟠 <b>Q4. How are uploaded files protected against malware?</b></summary>
-
-`views/files.py` validates file extensions and size (50 MB max), runs a synchronous ClamAV `INSTREAM` scan (`scan_file_clamav`), stores clean files in MinIO/local storage, and dispatches an async Celery ClamAV verification (`async_clamav_scan`) that deletes both the disk file and `CloudFile` database record if an infection is found.
-</details>
-
-<details>
-<summary>🟣 <b>Q5. How do you prevent race conditions in follow/block relationships?</b></summary>
-
-`toggle_follow`, `block_user`, and `follow_request_action` execute inside `transaction.atomic()` with `select_for_update()` row locks on both `ChitChatUser` rows. Blocking atomically severs all `following`, `followers`, and `follow_requests` links so `Blocked`, `Following`, and `Pending` states remain mutually exclusive.
-</details>
-
-<details>
-<summary>🟣 <b>Q6. How does WebRTC work behind NATs and Cloudflare Tunnels?</b></summary>
-
-Vite proxies `/socket.io` with `ws: true` and `changeOrigin: true` so WebSocket signaling works over both `localhost` and `*.trycloudflare.com`. `views/calls.py` dynamically supplies STUN and Coturn TURN (`udp` + `tcp`) ICE server credentials from environment variables.
-</details>
+- [React](https://react.dev/) & [Vite](https://vite.dev/) — Frontend UI and fast bundling with route/component code-splitting
+- [Tailwind CSS](https://tailwindcss.com/) & [Lucide Icons](https://lucide.dev/) — Utility-first styling and iconography
+- [Django REST Framework](https://www.django-rest-framework.org/) & [Daphne](https://github.com/django/daphne) — REST API and ASGI WebSocket server
+- [python-socketio](https://python-socketio.readthedocs.io/) — Real-time events, presence, and WebRTC signaling
+- [PostgreSQL](https://www.postgresql.org/), [Redis](https://redis.io/), [MinIO](https://min.io/), [RabbitMQ](https://www.rabbitmq.com/), [Celery](https://docs.celeryq.dev/), [Apache Kafka](https://kafka.apache.org/), [OpenSearch](https://opensearch.org/), [ClamAV](https://www.clamav.net/)
 
 ---
 
-## Part 5. Before-demo checklist and numbers to remember
-
-### Before-demo checklist
-
-1. Start Docker infrastructure: `npm run infra:up`
-2. Run database migrations: `npm run migrate`
-3. Start backend, frontend, and Celery worker: `npm run dev`
-4. Verify `/api/infra/status` shows PostgreSQL, Redis, MinIO, RabbitMQ, Kafka, OpenSearch, and ClamAV healthy.
-5. Rotate default secrets in `.env` before exposing publicly.
-
-### Numbers to remember
-
-| Item | Value |
-| :--- | :--- |
-| Frontend bundle | 2,083 modules, TypeScript strict build (`tsc -b && vite build`) |
-| Docker services | 7+ (PostgreSQL 16, Redis 7, MinIO, RabbitMQ, OpenSearch, Kafka, ClamAV, Coturn) |
-| Max upload size | 50 MB (extension-allowlisted + ClamAV scanned) |
-| Story video limit | 60 seconds max; 24-hour story TTL |
-| State machines audited | 18 documented & hardened in `IMPLICIT_STATE_MACHINES.md` |
-
----
-
-## Appendix
-
-### A. Key API route groups
-
-- **Auth & Sessions**: `/api/auth/login`, `/api/auth/request-otp`, `/api/auth/verify-otp`, `/api/auth/magic-login`, `/api/auth/supabase-sync`, `/api/auth/refresh`, `/api/auth/me`
-- **Users & Social Graph**: `/api/users`, `/api/users/profile`, `/api/users/<id>/follow`, `/api/users/<id>/block`, `/api/users/<id>/report`, `/api/social/qr-follow`
-- **Feed, Stories & Clips**: `/api/social/feed`, `/api/social/posts`, `/api/social/clips`, `/api/social/stories`, `/api/social/highlights`, `/api/social/notes`, `/api/social/collections`
-- **Messaging**: `/api/conversations`, `/api/conversations/<id>/accept`, `/api/conversations/<id>/decline`, `/api/conversations/<id>/messages`, `/api/messages/<id>/convert-to-task`
-- **Calls & WebRTC**: `/api/calls`, `/api/calls/<id>`
-- **Files, Productivity & Notifications**: `/api/files/upload`, `/api/productivity/*`, `/api/notifications/*`, `/api/moderation/reports`, `/api/search`, `/api/infra/status`
-
-### B. Glossary
-
-| Term | Meaning |
-| :--- | :--- |
-| ASGI | Asynchronous Server Gateway Interface (Daphne) serving HTTP + Socket.IO |
-| Transactional Outbox | Database table storing events atomically before Celery relays them to Kafka |
-| `select_for_update(skip_locked=True)` | PostgreSQL row-level lock preventing concurrent workers from processing the same outbox rows |
-| `replaceTrack` | WebRTC `RTCRtpSender` method used to swap camera video with screen-share video seamlessly |
-
----
-
-## Running the project
+## Self-Host
 
 ### Prerequisites
 - Docker Desktop
@@ -237,14 +162,14 @@ npm run migrate
 npm run dev
 ```
 
-### Project layout
+### Project Layout
 
-```
+```text
 src/                        React 18 + TypeScript + Tailwind frontend (components, lib)
 django_backend/chitchat_api/ Django models, views/, sio.py (Socket.IO), tasks.py (Celery), infra.py
 run_server.py               Daphne ASGI entrypoint (Django + Socket.IO)
 run_celery.py               Celery worker entrypoint
 run_celery_beat.py          Celery Beat scheduler (Transactional Outbox -> Kafka)
 docker-compose.yml          PostgreSQL, Redis, MinIO, RabbitMQ, OpenSearch, Kafka, ClamAV
-IMPLICIT_STATE_MACHINES.md  Full audit & hardening of 18 implicit state machines
+IMPLICIT_STATE_MACHINES.md  Audit & hardening of 18 implicit state machines
 ```
