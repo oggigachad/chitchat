@@ -1,1 +1,0 @@
-export { InboxApp } from './App';
