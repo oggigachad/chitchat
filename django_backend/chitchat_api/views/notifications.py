@@ -27,10 +27,22 @@ def get_notifications(request):
 
     notifs = list(
         Notification.objects.filter(user_id=user.id)
+        .exclude(type__in=['MESSAGE','INCOMING_CALL','MISSED_CALL','VOICE','VOICE_CALL','VOICE_MESSAGE'])
         .exclude(snoozed_until__gt=now)
         .order_by('-created_at')[:50]
     )
-    return Response({'notifications': [n.to_dict() for n in notifs]})
+    actor_ids = {str(n.actor_id) for n in notifs if n.actor_id}
+    actor_map = {
+        str(u.id): u
+        for u in ChitChatUser.objects.filter(id__in=actor_ids)
+    } if actor_ids else {}
+    rows = []
+    for n in notifs:
+        row = n.to_dict(actor_map=actor_map)
+        actor = actor_map.get(str(n.actor_id))
+        row['followPending'] = bool(actor and str(user.pk) in (actor.follow_requests or []))
+        rows.append(row)
+    return Response({'notifications': rows})
 
 
 @api_view(['POST'])
@@ -43,6 +55,8 @@ def follow_request_action(request, notif_id):
         if not notif:
             return Response({'error': 'Notification not found'}, status=404)
 
+        if notif.type != 'FOLLOW_REQUEST' or action not in ('confirm', 'delete'):
+            return Response({'error': 'Invalid follow request action'}, status=400)
         actor_username = (notif.metadata or {}).get('actor_username')
         actor = (
             ChitChatUser.objects.select_for_update().filter(id=notif.actor_id).first()
@@ -55,20 +69,26 @@ def follow_request_action(request, notif_id):
         )
 
         requests_list = [str(x) for x in (getattr(me, 'follow_requests', []) or [])]
+        if not actor or str(actor.id) not in requests_list or (notif.metadata or {}).get('action_needed') is False:
+            return Response({'error': 'Request is no longer pending'}, status=409)
         if actor:
             actor_id_str = str(actor.id)
+            me_id_str = str(me.id)
             if actor_id_str in requests_list:
-                requests_list.remove(actor_id_str)
+                requests_list = [x for x in requests_list if x != actor_id_str]
                 me.follow_requests = requests_list
 
-            if action == 'confirm':
+            is_blocked = (
+                actor_id_str in [str(x) for x in (me.blocked_users or [])]
+                or me_id_str in [str(x) for x in (actor.blocked_users or [])]
+            )
+            if action == 'confirm' and not is_blocked:
                 followers = [str(x) for x in (me.followers or [])]
                 if actor_id_str not in followers:
                     followers.append(actor_id_str)
                     me.followers = followers
 
                 actor_following = [str(x) for x in (actor.following or [])]
-                me_id_str = str(me.id)
                 if me_id_str not in actor_following:
                     actor_following.append(me_id_str)
                     actor.following = actor_following
@@ -85,7 +105,7 @@ def follow_request_action(request, notif_id):
                     actor_id=me.id,
                     metadata={'actor_username': me.username, 'actor_avatar': me.avatar_url or '/default_avatar.svg'}
                 )
-                emit_event_sync('user:updated', actor.to_safe_dict(), room=f"user:{actor_id_str}")
+                emit_event_sync('user:updated', actor.to_self_dict(), room=f"user:{actor_id_str}")
 
         me.save()
         meta = notif.metadata or {}
@@ -95,7 +115,7 @@ def follow_request_action(request, notif_id):
         notif.read = True
         notif.save()
 
-    emit_event_sync('user:updated', me.to_safe_dict(), room=f"user:{me.id}")
+    emit_event_sync('user:updated', me.to_self_dict(), room=f"user:{me.id}")
     emit_event_sync('users:updated', {})
     return Response({'success': True, 'action': action, 'notification': notif.to_dict()})
 

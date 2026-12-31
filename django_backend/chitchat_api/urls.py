@@ -1,11 +1,18 @@
+from .views.social import view_story
+from .views.messaging import read_messages
+from .views.files import share_file, shared_file, preview_file
+from .views.auth import end_browser_session
 from django.urls import path
 from . import views
 
 urlpatterns = [
+    path('social/stories/<str:story_id>/view',view_story),
+    path('conversations/<str:conv_id>/read',read_messages),
     # Infrastructure & Monitoring
     path('infra/status', views.infra_status, name='infra_status'),
 
     # Authentication & OTP
+    path('auth/end-session', end_browser_session),
     path('auth/login', views.login_view, name='login_view'),
     path('auth/validate-saved-accounts', views.validate_saved_accounts, name='validate_saved_accounts'),
     path('auth/request-otp', views.request_otp, name='request_otp'),
@@ -44,6 +51,7 @@ urlpatterns = [
     path('social/posts/<str:post_id>/like', views.toggle_post_like, name='toggle_post_like'),
     path('social/posts/<str:post_id>/bookmark', views.toggle_post_bookmark, name='toggle_post_bookmark'),
     path('social/posts/<str:post_id>/comment', views.add_post_comment, name='add_post_comment'),
+    path('social/comments/<str:comment_id>', views.delete_comment, name='delete_comment'),
     path('social/comments/<str:comment_id>/like', views.toggle_comment_like, name='toggle_comment_like'),
     path('social/posts/<str:post_id>/thumbnail', views.update_post_thumbnail, name='update_post_thumbnail'),
     path('social/posts/<str:post_id>', views.get_or_delete_post, name='get_or_delete_post'),
@@ -85,6 +93,9 @@ urlpatterns = [
     path('messages/<str:msg_id>/convert-to-task', views.convert_message_to_task, name='convert_message_to_task'),
 
     # File Sharing & Cloud Storage
+    path('files/<str:file_id>/share', share_file),
+    path('files/<str:file_id>/preview', preview_file),
+    path('shared/<uuid:token>', shared_file),
     path('files/upload', views.upload_file, name='upload_file'),
     path('files', views.get_files, name='get_files'),
     path('files/folders', views.create_folder, name='create_folder'),
@@ -108,8 +119,8 @@ urlpatterns = [
     path('notifications', views.get_notifications, name='get_notifications'),
     path('notifications/follow-request/<str:notif_id>', views.follow_request_action, name='follow_request_action'),
     path('notifications/clear-all', views.clear_all_notifications, name='clear_all_notifications'),
-    path('notifications/<str:notif_id>', views.update_notification, name='update_notification'),
     path('notifications/mark-all-read', views.mark_all_notifications_read, name='mark_all_notifications_read'),
+    path('notifications/<str:notif_id>', views.update_notification, name='update_notification'),
 
     # Global Multi-Entity Search
     path('search', views.global_search, name='global_search'),

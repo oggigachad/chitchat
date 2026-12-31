@@ -43,7 +43,7 @@ services:
 
   # 3. MinIO — S3-Compatible Object Storage for Images, Videos, Audio, Documents & Archives
   minio:
-    image: elestio/minio:latest
+    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
     container_name: chitchat-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -55,28 +55,15 @@ services:
       - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/minio/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks:
       - chitchat-net
 
-  # MinIO Bucket Auto-Initializer (creates chitchat-media bucket on startup)
-  minio-init:
-    image: alpine:latest
-    container_name: chitchat-minio-init
-    depends_on:
-      - minio
-    volumes:
-      - minio_data:/data
-    entrypoint: >
-      /bin/sh -c "
-      mkdir -p /data/$${MINIO_BUCKET:-chitchat-media};
-      chmod -R 777 /data/$${MINIO_BUCKET:-chitchat-media};
-      exit 0;
-      "
-    environment:
-      MINIO_BUCKET: ${MINIO_BUCKET:-chitchat-media}
-    networks:
-      - chitchat-net
-
+  # Django creates the private bucket through the S3 API on first upload.
   # 4. RabbitMQ — Reliable Background Task Queue & Message Broker (for Celery / Async Jobs)
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
@@ -131,7 +118,7 @@ services:
 
   # 6. Apache Kafka (KRaft Mode) — High-Volume Real-Time Event Streaming
   kafka:
-    image: apache/kafka:latest
+    image: apache/kafka:3.8.0
     container_name: chitchat-kafka
     restart: unless-stopped
     environment:
@@ -156,14 +143,14 @@ services:
 
   # 7. LiveKit Server — Scalable Group Voice & Video Calling (50+ Participants SFU)
   livekit:
-    image: livekit/livekit-server:latest
+    image: livekit/livekit-server:v1.7.2
     container_name: chitchat-livekit
     restart: unless-stopped
     command: --config /etc/livekit.yaml --node-ip 127.0.0.1
     ports:
-      - "7880:7880"
-      - "7881:7881"
-      - "7882:7882/udp"
+      - "127.0.0.1:7880:7880"
+      - "127.0.0.1:7881:7881"
+      - "127.0.0.1:7882:7882/udp"
     volumes:
       - ./infra/livekit/livekit.yaml:/etc/livekit.yaml:ro
     depends_on:
@@ -174,15 +161,24 @@ services:
 
   # 8. Coturn — TURN/STUN Server for WebRTC NAT Traversal
   coturn:
-    image: coturn/coturn:latest
+    image: coturn/coturn:4.6.2-alpine
     container_name: chitchat-coturn
     restart: unless-stopped
-    command: ["-c", "/etc/coturn/turnserver.conf"]
+    environment:
+      TURN_USERNAME: ${TURN_USERNAME:?Set TURN_USERNAME in .env}
+      TURN_CREDENTIAL: ${TURN_CREDENTIAL:?Set TURN_CREDENTIAL in .env}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        cat /etc/coturn/turnserver.conf > /tmp/chitchat-turn.conf
+        printf '\nuser=%s:%s\n' "$$TURN_USERNAME" "$$TURN_CREDENTIAL" >> /tmp/chitchat-turn.conf
+        exec turnserver -c /tmp/chitchat-turn.conf
     ports:
-      - "3478:3478"
-      - "3478:3478/udp"
-      - "5349:5349"
-      - "5349:5349/udp"
+      - "127.0.0.1:3478:3478"
+      - "127.0.0.1:3478:3478/udp"
+      - "127.0.0.1:5349:5349"
+      - "127.0.0.1:5349:5349/udp"
     volumes:
       - ./infra/coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
     networks:
@@ -250,7 +246,6 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
-      - minio
       - livekit
     networks:
       - chitchat-net

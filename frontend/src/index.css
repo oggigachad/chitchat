@@ -1,0 +1,139 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  font-family: 'Inter Tight', system-ui, sans-serif;
+  overflow-x: hidden;
+}
+* {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+html {
+  scroll-behavior: smooth;
+}
+
+/* Scoped utility class to hide scrollbars when explicitly needed */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Light Mode Overrides */
+html.light,
+html[data-theme="light"] {
+  color-scheme: light;
+}
+
+html.light body,
+html[data-theme="light"] body {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+html.light .bg-brand-dark,
+html.light [class*="bg-[#0"],
+html.light .bg-slate-950,
+html.light .bg-zinc-950,
+html.light .bg-neutral-950 {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+html.light [class*="bg-[#1"],
+html.light [class*="bg-[#2"],
+html.light .bg-slate-900,
+html.light .bg-zinc-900,
+html.light .bg-neutral-900,
+html.light .bg-slate-800,
+html.light .bg-zinc-800,
+html.light .bg-neutral-800,
+html.light [role="dialog"] > div[class*="bg-"] {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+
+html.light aside {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-right: 1px solid rgba(15, 23, 42, 0.1) !important;
+}
+
+html.light aside svg,
+html.light nav svg {
+  color: #1e293b;
+}
+
+html.light [class*="bg-white/5"],
+html.light [class*="bg-white/[0.0"] {
+  background-color: rgba(15, 23, 42, 0.04) !important;
+}
+
+html.light [class*="bg-white/10"],
+html.light [class*="bg-white/15"] {
+  background-color: rgba(15, 23, 42, 0.08) !important;
+}
+
+html.light [class*="border-white/"] {
+  border-color: rgba(15, 23, 42, 0.12) !important;
+}
+
+html.light [class*="divide-white/"] > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(15, 23, 42, 0.1) !important;
+}
+
+html.light [class*="text-white/"],
+html.light .text-zinc-300,
+html.light .text-zinc-400,
+html.light .text-slate-300,
+html.light .text-slate-400,
+html.light .text-neutral-300,
+html.light .text-neutral-400,
+html.light [class*="text-[#B6B8C3]"],
+html.light [class*="text-[#A0A4B8]"],
+html.light [class*="text-[#8E92B2]"] {
+  color: #475569 !important;
+}
+
+html.light .text-white,
+html.light [class*="text-white/95"],
+html.light [class*="text-white/90"],
+html.light [class*="text-white/85"],
+html.light [class*="text-white/80"] {
+  color: #0f172a !important;
+}
+
+/* Keep text white inside primary colored buttons */
+html.light .bg-blue-600,
+html.light .bg-blue-600 *,
+html.light .bg-indigo-600,
+html.light .bg-indigo-600 *,
+html.light .bg-red-600,
+html.light .bg-red-600 *,
+html.light .bg-rose-600,
+html.light .bg-rose-600 *,
+html.light .bg-emerald-600,
+html.light .bg-emerald-600 * {
+  color: #ffffff !important;
+}
+
+html.light input,
+html.light textarea,
+html.light select {
+  color: #0f172a !important;
+}
+
+html.light input::placeholder,
+html.light textarea::placeholder {
+  color: #64748b !important;
+}
+
+
+
+html.light .bg-brand-blue, html.light .bg-brand-blue * { color: #020319 !important; }

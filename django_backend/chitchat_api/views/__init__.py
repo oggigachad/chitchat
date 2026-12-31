@@ -17,7 +17,7 @@ from .users import (
 )
 from .social import (
     social_feed, create_post, toggle_post_like, toggle_post_bookmark,
-    get_saved_posts, add_post_comment, toggle_comment_like, get_or_delete_post,
+    get_saved_posts, add_post_comment, toggle_comment_like, delete_comment, get_or_delete_post,
     get_social_clips, create_story, reply_to_story, like_story, delete_story, get_user_story_archive,
     get_user_highlights, create_highlight, update_or_delete_highlight,
     update_post_thumbnail, social_notes_endpoint,

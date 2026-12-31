@@ -26,15 +26,7 @@ def global_search(request):
     me = request.user_obj
     blocked_ids = me.blocked_users or []
 
-    # 1. Users Search (Excluding self and blocked users)
-    user_qs = (
-        ChitChatUser.objects.filter(Q(username__icontains=q) | Q(full_name__icontains=q))
-        .exclude(id=me.id)
-        .exclude(id__in=blocked_ids)
-    )[:25]
-    users = [u.to_safe_dict() for u in user_qs]
-
-    # 2. Posts Search via OpenSearch cluster, falling back to PostgreSQL
+    # 1. Posts Search (caption + comments) via OpenSearch with PostgreSQL fallback
     post_ids = []
     try:
         os_host = os.getenv('OPENSEARCH_HOST', 'localhost')
@@ -47,13 +39,28 @@ def global_search(request):
     except Exception:
         pass
 
+    pg_post_qs = (
+        SocialPost.objects.filter(
+            Q(caption__icontains=q) | Q(comments__text__icontains=q),
+            is_archived=False,
+        )
+        .select_related('author')
+        .prefetch_related('comments__author')
+        .distinct()[:35]
+    )
     if post_ids:
-        post_qs = SocialPost.objects.filter(id__in=post_ids).select_related('author').prefetch_related('comments__author')
+        os_post_qs = SocialPost.objects.filter(id__in=post_ids, is_archived=False).select_related('author').prefetch_related('comments__author')
+        post_map = {p.id: p for p in os_post_qs}
+        for p in pg_post_qs:
+            post_map.setdefault(p.id, p)
+        post_qs = list(post_map.values())
     else:
-        post_qs = SocialPost.objects.filter(caption__icontains=q).select_related('author').prefetch_related('comments__author')[:25]
+        post_qs = list(pg_post_qs)
 
-    # Enforce audience and account privacy on posts
+    # Enforce audience and account privacy on posts, and score authors whose posts/comments match
     visible_posts = []
+    author_match_scores = {}
+    author_objects = {}
     for p in post_qs:
         author = p.author
         if author.id in blocked_ids:
@@ -61,14 +68,37 @@ def global_search(request):
         if author.is_private and author.id != me.id and author.id not in (me.following or []):
             continue
         visible_posts.append(p.to_dict())
+        if author.id != me.id:
+            caption_hit = 3 if q in (p.caption or '').lower() else 0
+            comment_hits = sum(2 for c in p.comments.all() if q in (c.text or '').lower())
+            author_match_scores[author.id] = author_match_scores.get(author.id, 0) + caption_hit + comment_hits
+            author_objects[author.id] = author
+
+    # 2. Users Search (direct profile match + profiles whose captions/comments match query)
+    direct_users = list(
+        ChitChatUser.objects.filter(
+            Q(username__icontains=q) | Q(full_name__icontains=q) | Q(bio__icontains=q)
+        )
+        .exclude(id=me.id)
+        .exclude(id__in=blocked_ids)[:25]
+    )
+    for u in direct_users:
+        bonus = 10 if q in (u.username or '').lower() or q in (u.full_name or '').lower() else 5
+        author_match_scores[u.id] = author_match_scores.get(u.id, 0) + bonus
+        author_objects[u.id] = u
+
+    ranked_user_ids = sorted(author_match_scores.keys(), key=lambda uid: author_match_scores[uid], reverse=True)[:25]
+    users = [author_objects[uid].to_safe_dict() for uid in ranked_user_ids]
 
     # 3. Public Groups / Communities
-    groups = [
-        c.to_dict() for c in Conversation.objects.filter(
-            type__in=['group', 'community'],
-            name__icontains=q
-        )[:20] if not c.is_private or me.id in (c.participants or [])
-    ]
+    matches = [c for c in Conversation.objects.filter(
+        type__in=['group', 'community'], name__icontains=q
+    )[:20] if not c.is_private or me.id in (c.participants or [])]
+    latest = {m.conversation_id: m for m in Message.objects.filter(
+        conversation_id__in=[c.pk for c in matches], deleted=False
+    ).order_by('conversation_id', '-created_at', '-id').distinct('conversation_id')}
+    groups = [c.to_dict(viewer_id=me.id, last_msg_provided=True,
+                        last_msg_obj=latest.get(c.pk)) for c in matches]
 
     # 4. Files, Tasks, and Messages
     files = [f.to_dict() for f in CloudFile.objects.filter(original_name__icontains=q, uploaded_by=me.id)[:20]]

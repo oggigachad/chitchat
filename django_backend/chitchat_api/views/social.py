@@ -2,6 +2,7 @@ import os
 import uuid
 from datetime import datetime, timedelta
 from django.utils import timezone
+from django.db import transaction
 from django.db.models import Q
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -28,66 +29,36 @@ from .common import (
 @require_auth
 def social_feed(request):
     """
-    Returns authentic social feed ordered by user interest, following posts, and popular engagement.
+    Returns authentic social feed ordered by creation time and ID.
     Enforces privacy controls and block lists.
     """
     me = request.user_obj
     following_ids = set(str(x) for x in (me.following or []))
     blocked_ids = set(str(x) for x in (me.blocked_users or []))
     my_id = str(me.id)
-    my_location = (me.location or '').strip().lower()
-
+    from django.db.models import Q
     before_id = request.query_params.get('before_id') or request.query_params.get('cursor')
-    limit = min(int(request.query_params.get('limit', 20)), 50)
-
-    qs = SocialPost.objects.filter(is_archived=False).select_related('author').prefetch_related('comments__author')
+    try:
+        limit = max(1, min(int(request.query_params.get('limit', 20)), 50))
+    except ValueError:
+        return Response({'error':'Invalid page size'}, status=400)
+    qs = (SocialPost.objects.filter(is_archived=False)
+          .exclude(author_id__in=blocked_ids | {my_id})
+          .filter(Q(author__is_private=False) | Q(author_id__in=following_ids))
+          .select_related('author').prefetch_related('comments__author')
+          .order_by('-created_at', '-id'))
     if before_id:
-        cursor_post = SocialPost.objects.filter(id=before_id).first()
+        cursor_post = SocialPost.objects.filter(pk=before_id).first()
         if cursor_post:
-            qs = qs.filter(created_at__lt=cursor_post.created_at)
-
-    candidates = list(qs[:100])
-
-    # Filter out own posts (own posts belong on Profile), blocked authors, and unauthorized private posts
-    visible_posts = []
-    for p in candidates:
-        author = p.author
-        author_id = str(author.id)
-        if author_id == my_id:
-            continue
-        if author_id in blocked_ids:
-            continue
-        if author.is_private and author_id not in following_ids:
-            continue
-        visible_posts.append(p)
-
-    # Score and rank: Following posts + Popular (likes & comments) + Location/Interest match
-    def compute_post_score(post):
-        author_id = str(post.author.id)
-        score = 0
-        # 1. Following boost
-        if author_id in following_ids:
-            score += 1000
-        # 2. Engagement boost (popular posts)
-        likes_count = len(post.likes or [])
-        comments_count = len(getattr(post, 'cached_comments', None) or post.comments.all())
-        score += (likes_count * 10) + (comments_count * 15)
-        # 3. Location affinity
-        post_loc = (post.location or '').strip().lower()
-        if my_location and post_loc and (my_location in post_loc or post_loc in my_location):
-            score += 200
-        # 4. Recency decay (posts within last 24h get higher boost)
-        age_hours = max((timezone.now() - post.created_at).total_seconds() / 3600.0, 0.1)
-        score += max(500 - int(age_hours * 10), 0)
-        return score
-
-    visible_posts.sort(key=compute_post_score, reverse=True)
-    posts_page = visible_posts[:limit]
-    next_cursor = posts_page[-1].id if len(posts_page) == limit else None
+            qs = qs.filter(Q(created_at__lt=cursor_post.created_at) |
+                           Q(created_at=cursor_post.created_at, pk__lt=cursor_post.pk))
+    page = list(qs[:limit+1])
+    posts_page = page[:limit]
+    next_cursor = posts_page[-1].id if len(page) > limit else None
 
     now = timezone.now()
     # Stories: ONLY show own active story (for "Your story" ring) + active stories of followed accounts
-    raw_stories = Story.objects.filter(expires_at__gt=now, is_archived=False).select_related('author').order_by('-created_at')
+    raw_stories = Story.objects.filter(expires_at__gt=now, is_archived=False, author_id__in=(following_ids | {my_id}) - blocked_ids).select_related('author').order_by('-created_at', '-id')[:100]
     stories = []
     for s in raw_stories:
         s_author = s.author
@@ -106,12 +77,56 @@ def social_feed(request):
     })
 
 
+def _author_room(author: ChitChatUser):
+    if author and author.is_private:
+        return f"user:{author.id}"
+    return None
+
+
+def _can_view_author(viewer: ChitChatUser, author: ChitChatUser) -> bool:
+    if not author:
+        return False
+    viewer_id = str(viewer.id)
+    author_id = str(author.id)
+    if viewer_id == author_id:
+        return True
+    if author_id in [str(x) for x in (viewer.blocked_users or [])]:
+        return False
+    if viewer_id in [str(x) for x in (author.blocked_users or [])]:
+        return False
+    if author.is_private and author_id not in [str(x) for x in (viewer.following or [])]:
+        return False
+    return True
+
+
 @api_view(['GET', 'POST'])
 @require_auth
 def create_post(request):
     if request.method == 'GET':
-        posts = [p.to_dict() for p in SocialPost.objects.all().order_by('-created_at')[:60]]
-        return Response({'posts': posts})
+        me = request.user_obj
+        try:
+            offset = max(0, int(request.GET.get('offset', 0)))
+        except (TypeError, ValueError):
+            offset = 0
+        try:
+            limit = max(1, min(50, int(request.GET.get('limit', 25))))
+        except (TypeError, ValueError):
+            limit = 25
+        qs = (
+            SocialPost.objects.filter(is_archived=False)
+            .select_related('author')
+            .prefetch_related('comments__author')
+            .order_by('-created_at')[offset : offset + limit + 1]
+        )
+        rows = list(qs)
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        posts = [p.to_dict() for p in rows if _can_view_author(me, p.author)]
+        return Response({
+            'posts': posts,
+            'hasMore': has_more,
+            'nextOffset': offset + len(rows),
+        })
     user = request.user_obj
     data = request.data
     media_url = (data.get('mediaUrls') and data.get('mediaUrls')[0]) or data.get('mediaUrl', '')
@@ -132,8 +147,9 @@ def create_post(request):
         bookmarks=[]
     )
     post_dict = post.to_dict()
-    emit_event_sync('post:new', post_dict)
-    emit_event_sync('social:post_created', post_dict)
+    target_room = _author_room(user)
+    emit_event_sync('post:new', post_dict, room=target_room)
+    emit_event_sync('social:post_created', post_dict, room=target_room)
     # Stream real-time event to Kafka & index in OpenSearch
     try:
         publish_kafka_event('chitchat-social-events', post.id, {'event': 'POST_CREATED', 'author': user.username, 'post_id': post.id})
@@ -147,27 +163,34 @@ def create_post(request):
 @require_auth
 def toggle_post_like(request, post_id):
     user = request.user_obj
-    post = SocialPost.objects.filter(id=post_id).first()
-    if not post:
-        return Response({'error': 'Post not found'}, status=404)
+    uid = str(user.id)
+    with transaction.atomic():
+        post = SocialPost.objects.select_for_update().select_related('author').filter(id=post_id).first()
+        if not post:
+            return Response({'error': 'Post not found'}, status=404)
+        if not _can_view_author(user, post.author):
+            return Response({'error': 'Forbidden'}, status=403)
 
-    likes = post.likes or []
-    if user.id in likes:
-        likes.remove(user.id)
-        is_liked = False
-    else:
-        likes.append(user.id)
-        is_liked = True
-        if str(post.author_id) != user.id:
-            create_user_notification(str(post.author_id), 'LIKE', 'Post Liked', f"@{user.username} liked your post.", actor_id=user.id)
+        likes = [str(x) for x in (post.likes or [])]
+        if uid in likes:
+            likes.remove(uid)
+            is_liked = False
+        else:
+            likes.append(uid)
+            is_liked = True
 
-    post.likes = likes
-    post.save()
+        post.likes = likes
+        post.save(update_fields=['likes'])
+
+    if is_liked and str(post.author_id) != uid:
+        create_user_notification(str(post.author_id), 'LIKE', 'Post Liked', f"@{user.username} liked your post.", actor_id=user.id)
+
     p_dict = post.to_dict()
-    emit_event_sync('post:like_update', {'postId': post.id, 'likes': likes})
-    emit_event_sync('social:post_updated', p_dict)
+    target_room = _author_room(post.author)
+    emit_event_sync('post:like_update', {'postId': post.id, 'likes': likes}, room=target_room)
+    emit_event_sync('social:post_updated', p_dict, room=target_room)
     try:
-        publish_kafka_event('chitchat-social-events', str(post.id), {'event': 'POST_LIKED', 'post_id': str(post.id), 'user_id': str(user.id), 'is_liked': is_liked})
+        publish_kafka_event('chitchat-social-events', str(post.id), {'event': 'POST_LIKED', 'post_id': str(post.id), 'user_id': uid, 'is_liked': is_liked})
     except Exception:
         pass
     return Response({'isLiked': is_liked, 'likesCount': len(likes)})
@@ -176,31 +199,33 @@ def toggle_post_like(request, post_id):
 @api_view(['POST'])
 @require_auth
 def toggle_post_bookmark(request, post_id):
-    user = request.user_obj
-    post = SocialPost.objects.filter(id=post_id).first()
-    if not post:
-        return Response({'error': 'Post not found'}, status=404)
+    uid = str(request.user_obj.id)
+    with transaction.atomic():
+        user = ChitChatUser.objects.select_for_update().filter(id=uid).first()
+        post = SocialPost.objects.select_for_update().select_related('author').filter(id=post_id).first()
+        if not post or not user:
+            return Response({'error': 'Post not found'}, status=404)
+        if not _can_view_author(user, post.author):
+            return Response({'error': 'Forbidden'}, status=403)
 
-    bms = post.bookmarks or []
-    user_bms = user.bookmarks or []
-    post_id_str = str(post.id)
+        bms = [str(x) for x in (post.bookmarks or [])]
+        user_bms = [str(x) for x in (user.bookmarks or [])]
+        post_id_str = str(post.id)
 
-    if user.id in bms or post_id_str in user_bms:
-        if user.id in bms:
-            bms.remove(user.id)
-        if post_id_str in user_bms:
-            user_bms.remove(post_id_str)
-        is_bookmarked = False
-    else:
-        bms.append(user.id)
-        if post_id_str not in user_bms:
-            user_bms.append(post_id_str)
-        is_bookmarked = True
+        if uid in bms or post_id_str in user_bms:
+            bms = [x for x in bms if x != uid]
+            user_bms = [x for x in user_bms if x != post_id_str]
+            is_bookmarked = False
+        else:
+            bms.append(uid)
+            if post_id_str not in user_bms:
+                user_bms.append(post_id_str)
+            is_bookmarked = True
 
-    post.bookmarks = bms
-    user.bookmarks = user_bms
-    post.save()
-    user.save()
+        post.bookmarks = bms
+        user.bookmarks = user_bms
+        post.save(update_fields=['bookmarks'])
+        user.save(update_fields=['bookmarks'])
     return Response({'isBookmarked': is_bookmarked, 'bookmarksCount': len(bms)})
 
 
@@ -214,7 +239,7 @@ def get_saved_posts(request):
     saved_ids = [str(x) for x in (user.bookmarks or [])]
     posts = SocialPost.objects.filter(
         Q(id__in=saved_ids) | Q(bookmarks__contains=str(user.id))
-    ).order_by('-created_at')
+    ).select_related('author').prefetch_related('comments__author').order_by('-created_at')[:100]
 
     return Response({
         'posts': [p.to_dict() for p in posts]
@@ -225,9 +250,11 @@ def get_saved_posts(request):
 @require_auth
 def add_post_comment(request, post_id):
     user = request.user_obj
-    post = SocialPost.objects.filter(id=post_id).first()
+    post = SocialPost.objects.select_related('author').filter(id=post_id).first()
     if not post:
         return Response({'error': 'Post not found'}, status=404)
+    if not _can_view_author(user, post.author):
+        return Response({'error': 'Forbidden'}, status=403)
 
     text = (request.data.get('text') or '').strip()
     if not text:
@@ -268,8 +295,9 @@ def add_post_comment(request, post_id):
         )
 
     comm_dict = comment.to_dict()
-    emit_event_sync('post:comment_new', {'postId': post.id, 'comment': comm_dict})
-    emit_event_sync('social:post_updated', post.to_dict())
+    target_room = _author_room(post.author)
+    emit_event_sync('post:comment_new', {'postId': post.id, 'comment': comm_dict}, room=target_room)
+    emit_event_sync('social:post_updated', post.to_dict(), room=target_room)
     try:
         publish_kafka_event('chitchat-social-events', str(comment.id), {'event': 'COMMENT_ADDED', 'post_id': str(post.id), 'comment_id': str(comment.id), 'user_id': str(user.id), 'parent_id': parent_id})
     except Exception:
@@ -277,35 +305,53 @@ def add_post_comment(request, post_id):
     return Response({'comment': comm_dict})
 
 
+@api_view(['DELETE'])
+@require_auth
+def delete_comment(request, comment_id):
+    user = request.user_obj
+    comment = SocialComment.objects.select_related('post', 'author').filter(id=comment_id).first()
+    if not comment:
+        return Response({'error': 'Comment not found'}, status=404)
+    if str(comment.author_id) != str(user.id) and str(comment.post.author_id) != str(user.id):
+        return Response({'error': 'Forbidden'}, status=403)
+    comment.delete()
+    return Response({'success': True, 'deletedId': comment_id})
+
+
 @api_view(['POST'])
 @require_auth
 def toggle_comment_like(request, comment_id):
     user = request.user_obj
-    comment = SocialComment.objects.filter(id=comment_id).select_related('post', 'author').first()
-    if not comment:
-        return Response({'error': 'Comment not found'}, status=404)
-
-    likes = [str(x) for x in (comment.likes or [])]
     uid = str(user.id)
-    if uid in likes:
-        likes.remove(uid)
-        is_liked = False
-    else:
-        likes.append(uid)
-        is_liked = True
-        if str(comment.author_id) != uid:
-            create_user_notification(
-                str(comment.author_id),
-                'LIKE',
-                'Comment Liked',
-                f"@{user.username} liked your comment: {comment.text[:40]}",
-                actor_id=user.id,
-                metadata={'actor_username': user.username, 'actor_avatar': user.avatar_url or '', 'postId': str(comment.post_id)}
-            )
+    with transaction.atomic():
+        comment = SocialComment.objects.select_for_update().select_related('post__author', 'author').filter(id=comment_id).first()
+        if not comment:
+            return Response({'error': 'Comment not found'}, status=404)
+        if not _can_view_author(user, comment.post.author):
+            return Response({'error': 'Forbidden'}, status=403)
 
-    comment.likes = likes
-    comment.save(update_fields=['likes'])
-    emit_event_sync('social:post_updated', comment.post.to_dict())
+        likes = [str(x) for x in (comment.likes or [])]
+        if uid in likes:
+            likes.remove(uid)
+            is_liked = False
+        else:
+            likes.append(uid)
+            is_liked = True
+
+        comment.likes = likes
+        comment.save(update_fields=['likes'])
+
+    if is_liked and str(comment.author_id) != uid:
+        create_user_notification(
+            str(comment.author_id),
+            'LIKE',
+            'Comment Liked',
+            f"@{user.username} liked your comment: {comment.text[:40]}",
+            actor_id=user.id,
+            metadata={'actor_username': user.username, 'actor_avatar': user.avatar_url or '', 'postId': str(comment.post_id)}
+        )
+
+    emit_event_sync('social:post_updated', comment.post.to_dict(), room=_author_room(comment.post.author))
     try:
         publish_kafka_event('chitchat-social-events', str(comment.id), {'event': 'COMMENT_LIKED', 'comment_id': str(comment.id), 'user_id': uid, 'is_liked': is_liked})
     except Exception:
@@ -316,17 +362,19 @@ def toggle_comment_like(request, comment_id):
 @api_view(['GET', 'DELETE'])
 @require_auth
 def get_or_delete_post(request, post_id):
-    post = SocialPost.objects.filter(id=post_id).first()
+    post = SocialPost.objects.select_related('author').filter(id=post_id).first()
     if not post:
         return Response({'error': 'Post not found'}, status=404)
     if request.method == 'GET':
+        if not _can_view_author(request.user_obj, post.author):
+            return Response({'error': 'This account is private.'}, status=403)
         return Response({'post': post.to_dict()})
     elif request.method == 'DELETE':
         user = request.user_obj
         if str(post.author_id) != str(user.id):
             return Response({'error': 'Unauthorized'}, status=403)
         post.delete()
-        emit_event_sync('post:deleted', {'postId': post_id})
+        emit_event_sync('post:deleted', {'postId': post_id}, room=_author_room(user))
         return Response({'success': True})
 
 
@@ -341,25 +389,43 @@ def get_social_clips(request):
     clips_qs = SocialPost.objects.filter(
         (Q(media_type='video') | Q(is_reel=True) | Q(media_url__iendswith='.mp4') | Q(media_url__iendswith='.webm') | Q(media_url__iendswith='.mov')),
         is_archived=False
-    ).select_related('author').order_by('-created_at')[:50]
+    ).select_related('author').prefetch_related('comments__author').order_by('-created_at')[:200]
 
     visible_clips = []
     for c in clips_qs:
         author = c.author
-        if author.id in blocked_ids:
+        if author.id in blocked_ids or str(me.id) in (author.blocked_users or []):
             continue
         if author.is_private and author.id != me.id and author.id not in (me.following or []):
             continue
         visible_clips.append(c.to_dict())
 
-    return Response({'clips': visible_clips})
+    import re
+    from collections import Counter
+    def words(clip):
+        text = ' '.join([clip['caption'], *(comment['text'] for comment in clip['comments'])])
+        return {word.rstrip('s') for word in re.findall(r'\w{3,}',text.casefold())
+                if word not in {'the','and','this','that','with','for','you','are','from','have','like','video'}}
+    interests = Counter()
+    for clip in visible_clips:
+        if str(me.pk) in clip['likes']:
+            interests.update(words(clip))
+    visible_clips.sort(key=lambda c: sum(interests[w] for w in words(c)) if str(me.pk) not in c['likes'] else 0,reverse=True)
+    return Response({'clips': visible_clips[:50]})
 
 
 @api_view(['GET', 'POST'])
 @require_auth
 def create_story(request):
     if request.method == 'GET':
-        active = [s.to_dict() for s in Story.objects.filter(expires_at__gt=timezone.now()).order_by('-created_at')]
+        me = request.user_obj
+        following_ids = set(str(x) for x in (me.following or []))
+        qs = Story.objects.filter(expires_at__gt=timezone.now(), is_archived=False).select_related('author').order_by('-created_at')[:100]
+        active = [
+            s.to_dict()
+            for s in qs
+            if _can_view_author(me, s.author) and (str(s.author_id) == str(me.id) or str(s.author_id) in following_ids)
+        ]
         return Response({'stories': active})
     user = request.user_obj
     data = request.data
@@ -375,8 +441,9 @@ def create_story(request):
         expires_at=timezone.now() + timedelta(hours=24)
     )
     s_dict = story.to_dict()
-    emit_event_sync('story:new', s_dict)
-    emit_event_sync('social:story_created', s_dict)
+    target_room = _author_room(user)
+    emit_event_sync('story:new', s_dict, room=target_room)
+    emit_event_sync('social:story_created', s_dict, room=target_room)
     return Response({'story': s_dict})
 
 
@@ -393,7 +460,7 @@ def reply_to_story(request, story_id):
         return Response({'error': 'Story not found'}, status=404)
 
     if str(story.author_id) == str(user.id):
-        return Response({'error': 'You cannot like your own story'}, status=400)
+        return Response({'error': 'You cannot reply to your own story'}, status=400)
 
     text = (request.data.get('text') or '').strip()
     if not text:
@@ -402,17 +469,19 @@ def reply_to_story(request, story_id):
     target = story.author
     if not target:
         return Response({'error': 'Story author not found'}, status=404)
+    if not _can_view_author(user, target):
+        return Response({'error': 'Forbidden'}, status=403)
 
     me_id = str(user.id)
     target_id = str(target.id)
     if target_id == me_id:
         return Response({'error': 'You cannot reply to your own story'}, status=400)
 
-    # Find or create direct conversation between me and story author
+    # Find or create direct conversation between me and story author (indexed filter)
     conv = None
-    for c in Conversation.objects.filter(type='direct'):
+    for c in Conversation.objects.filter(type='direct', participants__contains=[me_id]):
         parts = [str(p) for p in (c.participants or [])]
-        if set(parts) == {me_id, target_id} and len(parts) == (1 if me_id == target_id else 2):
+        if set(parts) == {me_id, target_id} and len(parts) == 2:
             conv = c
             break
 
@@ -445,7 +514,7 @@ def reply_to_story(request, story_id):
     msg_dict = msg.to_dict()
     emit_event_sync('message:new', msg_dict, room=f"conv:{conv.id}")
     emit_event_sync('conversation:updated', conv.to_dict(viewer_id=me_id), room=f"conv:{conv.id}")
-    emit_event_sync('conversation:activity', {'conversationId': conv.id, 'lastMessage': msg_dict})
+    emit_event_sync('conversation:activity', {'conversationId': conv.id, 'lastMessage': msg_dict}, room=f"conv:{conv.id}")
     emit_event_sync('story:replied', {'storyId': str(story.id), 'message': msg_dict}, room=f"user:{target_id}")
     try:
         publish_kafka_event('chitchat-social-events', str(story.id), {'event': 'STORY_REPLIED', 'story_id': str(story.id), 'user_id': me_id, 'target_id': target_id})
@@ -470,38 +539,42 @@ def reply_to_story(request, story_id):
 @require_auth
 def like_story(request, story_id):
     """
-    Toggles like on a story (persisted in PostgreSQL), broadcasts via Redis/Socket.IO & Kafka,
+    Toggles like on a story atomically in PostgreSQL, broadcasts via Redis/Socket.IO & Kafka,
     and notifies the author in real time.
     """
     user = request.user_obj
-    story = Story.objects.filter(id=story_id).select_related('author').first()
-    if not story:
-        return Response({'error': 'Story not found'}, status=404)
-
-    if str(story.author_id) == str(user.id):
-        return Response({'error': 'You cannot like your own story'}, status=400)
-
-    likes = [str(x) for x in (getattr(story, 'likes', []) or [])]
     uid = str(user.id)
-    if uid in likes:
-        likes.remove(uid)
-        is_liked = False
-    else:
-        likes.append(uid)
-        is_liked = True
-        if str(story.author_id) != uid:
-            create_user_notification(
-                str(story.author_id),
-                'LIKE',
-                'Story Liked',
-                f"@{user.username} liked your story.",
-                actor_id=user.id,
-                metadata={'actor_username': user.username, 'actor_avatar': user.avatar_url or '', 'storyId': str(story.id)}
-            )
+    with transaction.atomic():
+        story = Story.objects.select_for_update().select_related('author').filter(id=story_id).first()
+        if not story:
+            return Response({'error': 'Story not found'}, status=404)
+        if not _can_view_author(user, story.author):
+            return Response({'error': 'Forbidden'}, status=403)
+        if str(story.author_id) == uid:
+            return Response({'error': 'You cannot like your own story'}, status=400)
 
-    story.likes = likes
-    story.save(update_fields=['likes'])
-    emit_event_sync('story:like_update', {'storyId': str(story.id), 'likes': likes})
+        likes = [str(x) for x in (getattr(story, 'likes', []) or [])]
+        if uid in likes:
+            likes.remove(uid)
+            is_liked = False
+        else:
+            likes.append(uid)
+            is_liked = True
+
+        story.likes = likes
+        story.save(update_fields=['likes'])
+
+    if is_liked and str(story.author_id) != uid:
+        create_user_notification(
+            str(story.author_id),
+            'LIKE',
+            'Story Liked',
+            f"@{user.username} liked your story.",
+            actor_id=user.id,
+            metadata={'actor_username': user.username, 'actor_avatar': user.avatar_url or '', 'storyId': str(story.id)}
+        )
+
+    emit_event_sync('story:like_update', {'storyId': str(story.id), 'likes': likes}, room=_author_room(story.author))
     try:
         publish_kafka_event('chitchat-social-events', str(story.id), {'event': 'STORY_LIKED', 'story_id': str(story.id), 'user_id': uid, 'is_liked': is_liked})
     except Exception:
@@ -516,7 +589,7 @@ def get_user_story_archive(request):
     Returns all stories (active or archived) for the current authenticated user to build highlights.
     """
     user = request.user_obj
-    stories = [s.to_dict() for s in Story.objects.filter(author_id=user.id).order_by('-created_at')]
+    stories = [s.to_dict() for s in Story.objects.filter(author_id=user.id).select_related('author').order_by('-created_at')[:100]]
     return Response({'stories': stories})
 
 
@@ -524,12 +597,14 @@ def get_user_story_archive(request):
 @require_auth
 def get_user_highlights(request, username):
     """
-    Returns highlights for a specific user.
+    Returns highlights for a specific user, enforcing private-account and block restrictions.
     """
     user = ChitChatUser.objects.filter(username__iexact=username).first()
     if not user:
         return Response({'error': 'User not found'}, status=404)
-    highlights = [h.to_dict() for h in Highlight.objects.filter(author_id=user.id).order_by('-created_at')]
+    if not _can_view_author(request.user_obj, user):
+        return Response({'highlights': []})
+    highlights = [h.to_dict() for h in Highlight.objects.filter(author_id=user.id).select_related('author').order_by('-created_at')[:100]]
     return Response({'highlights': highlights})
 
 
@@ -601,7 +676,7 @@ def update_post_thumbnail(request, post_id):
         post.thumbnail_url = thumbnail_url
         post.save()
     p_dict = post.to_dict()
-    emit_event_sync('social:post_updated', p_dict)
+    emit_event_sync('social:post_updated', p_dict, room=_author_room(user))
     return Response({'post': p_dict})
 
 
@@ -615,7 +690,12 @@ def social_notes_endpoint(request):
     now = timezone.now()
 
     if request.method == 'GET':
-        notes = [n.to_dict() for n in UserNote.objects.filter(expires_at__gt=now).order_by('-created_at')]
+        me = request.user_obj
+        notes = [
+            n.to_dict()
+            for n in UserNote.objects.filter(expires_at__gt=now).select_related('author').order_by('-created_at')[:100]
+            if _can_view_author(me, n.author)
+        ]
         return Response({'notes': notes})
 
     elif request.method == 'POST':
@@ -645,14 +725,14 @@ def social_notes_endpoint(request):
         note_dict = note.to_dict()
         user.current_note = note_dict
         user.save(update_fields=['current_note'])
-        emit_event_sync('social:note_updated', {'note': note_dict, 'userId': user.id})
+        emit_event_sync('social:note_updated', {'note': note_dict, 'userId': user.id}, room=_author_room(user))
         return Response({'note': note_dict}, status=201)
 
     elif request.method == 'DELETE':
         UserNote.objects.filter(author_id=user.id).delete()
         user.current_note = {}
         user.save(update_fields=['current_note'])
-        emit_event_sync('social:note_deleted', {'userId': user.id})
+        emit_event_sync('social:note_deleted', {'userId': user.id}, room=_author_room(user))
         return Response({'success': True})
 
 
@@ -758,7 +838,7 @@ def stories_available_for_highlights(request):
     Returns all stories (active and expired/archived) belonging to the user for creating Highlights.
     """
     user = request.user_obj
-    user_stories = Story.objects.filter(author_id=user.id).order_by('-created_at')
+    user_stories = Story.objects.filter(author_id=user.id).select_related('author').order_by('-created_at')[:100]
     return Response({'stories': [s.to_dict() for s in user_stories]})
 
 
@@ -770,9 +850,9 @@ def archive_stories(request):
     """
     user = request.user_obj
     now = timezone.now()
-    archived = Story.objects.filter(
+    archived = list(Story.objects.filter(
         Q(author_id=user.id) & (Q(expires_at__lte=now) | Q(is_archived=True))
-    ).order_by('-created_at')
+    ).select_related('author').order_by('-created_at')[:100])
     
     # Group by date YYYY-MM-DD
     groups = {}
@@ -795,7 +875,7 @@ def archive_posts(request):
     Returns user's archived posts and clips, grouped by date. Visible only to account owner.
     """
     user = request.user_obj
-    archived = SocialPost.objects.filter(author_id=user.id, is_archived=True).order_by('-created_at')
+    archived = list(SocialPost.objects.filter(author_id=user.id, is_archived=True).select_related('author').prefetch_related('comments__author').order_by('-created_at')[:100])
     groups = {}
     for p in archived:
         date_key = p.created_at.strftime('%Y-%m-%d')
@@ -828,7 +908,7 @@ def toggle_post_archive(request, post_id):
     else:
         post.is_archived = True
     post.save(update_fields=['is_archived'])
-    emit_event_sync('post:archive_changed', {'postId': post.id, 'isArchived': post.is_archived})
+    emit_event_sync('post:archive_changed', {'postId': post.id, 'isArchived': post.is_archived}, room=_author_room(user))
     return Response({'success': True, 'isArchived': post.is_archived, 'post': post.to_dict()})
 
 
@@ -845,7 +925,7 @@ def delete_story(request, story_id):
     if str(story.author_id) != str(user.id):
         return Response({'error': 'Unauthorized to delete this story'}, status=403)
     story.delete()
-    emit_event_sync('story:deleted', {'storyId': story_id, 'authorId': user.id})
+    emit_event_sync('story:deleted', {'storyId': story_id, 'authorId': user.id}, room=_author_room(user))
     return Response({'success': True, 'deletedId': story_id})
 
 
@@ -905,29 +985,31 @@ def saved_collection_detail(request, collection_id):
 @require_auth
 def saved_collection_toggle_item(request, collection_id):
     """
-    Adds or removes a post from a saved collection.
+    Adds or removes a post from a saved collection atomically.
     """
     user = request.user_obj
-    col = SavedCollection.objects.filter(id=collection_id, user=user).first()
-    if not col:
-        return Response({'error': 'Collection not found'}, status=404)
     post_id = request.data.get('postId')
     if not post_id:
         return Response({'error': 'Post ID required'}, status=400)
-    
-    pids = list(col.post_ids or [])
-    if post_id in pids:
-        pids.remove(post_id)
-        saved = False
-    else:
-        pids.append(post_id)
-        saved = True
-        if not col.cover_url:
-            p = SocialPost.objects.filter(id=post_id).first()
-            if p and (p.media_url or p.thumbnail_url):
-                col.cover_url = p.media_url or p.thumbnail_url
-    col.post_ids = pids
-    col.save(update_fields=['post_ids', 'cover_url'])
+
+    with transaction.atomic():
+        col = SavedCollection.objects.select_for_update().filter(id=collection_id, user=user).first()
+        if not col:
+            return Response({'error': 'Collection not found'}, status=404)
+
+        pids = list(col.post_ids or [])
+        if post_id in pids:
+            pids.remove(post_id)
+            saved = False
+        else:
+            pids.append(post_id)
+            saved = True
+            if not col.cover_url:
+                p = SocialPost.objects.filter(id=post_id).first()
+                if p and (p.media_url or p.thumbnail_url):
+                    col.cover_url = p.media_url or p.thumbnail_url
+        col.post_ids = pids
+        col.save(update_fields=['post_ids', 'cover_url'])
     return Response({'success': True, 'saved': saved, 'collection': col.to_dict()})
 
 
@@ -939,7 +1021,7 @@ def user_activity_interactions(request):
     """
     user = request.user_obj
     # 1. Liked posts
-    liked_posts = [p.to_dict() for p in SocialPost.objects.filter(likes__contains=[user.id]).order_by('-created_at')[:50]]
+    liked_posts = [p.to_dict() for p in SocialPost.objects.filter(likes__contains=[user.id]).select_related('author').prefetch_related('comments__author').order_by('-created_at')[:50]]
     # 2. Comments created by user
     comments = []
     for c in SocialComment.objects.filter(author=user).select_related('post').order_by('-created_at')[:50]:
@@ -972,16 +1054,21 @@ def user_activity_history(request):
 @require_auth
 def user_activity_batch_unlike(request):
     """
-    Batch unlikes multiple posts in Your Activity.
+    Batch unlikes multiple posts in Your Activity atomically.
     """
     user = request.user_obj
+    uid = str(user.id)
     post_ids = request.data.get('postIds', [])
-    for pid in post_ids:
-        p = SocialPost.objects.filter(id=pid).first()
-        if p and user.id in (p.likes or []):
-            p.likes = [u for u in p.likes if u != user.id]
-            p.save(update_fields=['likes'])
-    return Response({'success': True, 'unlikedCount': len(post_ids)})
+    unliked_count = 0
+    if post_ids:
+        with transaction.atomic():
+            for p in SocialPost.objects.select_for_update().filter(id__in=post_ids):
+                likes = [str(u) for u in (p.likes or [])]
+                if uid in likes:
+                    p.likes = [u for u in likes if u != uid]
+                    p.save(update_fields=['likes'])
+                    unliked_count += 1
+    return Response({'success': True, 'unlikedCount': unliked_count})
 
 
 @api_view(['POST'])
@@ -996,3 +1083,18 @@ def user_activity_batch_delete_comments(request):
     return Response({'success': True, 'deletedCount': deleted[0]})
 
 
+
+
+@api_view(['POST'])
+@require_auth
+def view_story(request,story_id):
+    user = request.user_obj
+    story = Story.objects.select_related('author').filter(pk=story_id).first()
+    if not story or not _can_view_author(user,story.author):
+        return Response(status=404)
+    if story.author_id == user.pk:
+        return Response({'viewers':list(story.viewers.values('username','full_name'))})
+    if story.is_archived or story.expires_at <= timezone.now():
+        return Response(status=404)
+    story.viewers.add(user)
+    return Response({'seen':True})

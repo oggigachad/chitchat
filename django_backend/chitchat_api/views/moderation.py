@@ -2,7 +2,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from ..models import UserReport, ChitChatUser
-from .common import require_auth, record_audit
+from .common import require_auth, record_audit, check_spam_and_enforce_ban
 
 
 @api_view(['POST'])
@@ -12,9 +12,12 @@ def report_problem(request):
     Submits user problem/bug reports.
     """
     user = request.user_obj
+    spam_resp = check_spam_and_enforce_ban(user, 'report_problem', max_per_min=8, ban_days=5)
+    if spam_resp is not None:
+        return spam_resp
     issue = (request.data.get('issue') or request.data.get('text') or '').strip()
     category = request.data.get('category', 'general')
-    record_audit(user.id, 'PROBLEM_REPORTED', {'issue': issue, 'category': category}, request)
+    record_audit(user.id, 'PROBLEM_REPORTED', {'issue': issue, 'category': category, 'reporterId': str(user.id)}, request)
     return Response({'success': True, 'message': 'Thank you! Your feedback has been received.'})
 
 

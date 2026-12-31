@@ -1,3 +1,5 @@
+import asyncio
+from django.http import StreamingHttpResponse
 import os
 import mimetypes
 from django.contrib import admin
@@ -5,10 +7,10 @@ from django.urls import path, include, re_path
 from django.shortcuts import redirect
 from django.http import FileResponse, HttpResponse
 from chitchat_api.views import metrics_view
+from chitchat_api.views.common import UPLOADS_DIR
 from chitchat_api.admin_analytics import admin_analytics_view
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-UPLOADS_DIR = os.path.join(BASE_DIR, 'uploads')
 DEFAULT_AVATAR_PATH = os.path.join(BASE_DIR, 'public', 'default_avatar.svg')
 os.makedirs(UPLOADS_DIR, exist_ok=True)
 
@@ -24,36 +26,84 @@ def default_avatar_view(request):
     )
 
 
+async def stream_upload(filename):
+    with open(filename, 'rb') as source:
+        while chunk := await asyncio.to_thread(source.read, 65536):
+            yield chunk
+
+
 def media_redirect(request, path):
+    if path.lower().startswith('drive-'):
+        return HttpResponse(status=404)
+    return serve_upload(request, path)
+
+
+def serve_upload(request, path):
     """
-    Serves local files directly if present; otherwise streams from MinIO container
-    so media works identically on both localhost and Cloudflare Tunnel (no 127.0.0.1 redirect).
+    Serves uploaded media safely with strict canonical path-traversal prevention
+    and sandboxed response headers so uploaded content cannot execute scripts.
     """
-    local_file = os.path.join(UPLOADS_DIR, path)
-    if os.path.exists(local_file) and os.path.isfile(local_file):
-        content_type, _ = mimetypes.guess_type(local_file)
-        return FileResponse(open(local_file, 'rb'), content_type=content_type or 'application/octet-stream')
+    safe_rel = os.path.basename(path or '')
+    if not safe_rel or safe_rel in ('.', '..') or '/' in path or '\\' in path or '..' in path:
+        return HttpResponse(status=404)
+
+    real_uploads = os.path.realpath(UPLOADS_DIR)
+    real_target = os.path.realpath(os.path.join(real_uploads, safe_rel))
+    if not real_target.startswith(real_uploads + os.sep):
+        return HttpResponse(status=404)
+
+    if os.path.exists(real_target) and os.path.isfile(real_target):
+        content_type, _ = mimetypes.guess_type(real_target)
+        if content_type == 'image/svg+xml':
+            content_type = 'application/octet-stream'
+        if hasattr(request, 'scope'):
+            resp = StreamingHttpResponse(stream_upload(real_target), content_type=content_type or 'application/octet-stream')
+            resp['Content-Length'] = os.path.getsize(real_target)
+        else:
+            resp = FileResponse(open(real_target, 'rb'), content_type=content_type or 'application/octet-stream')
+        resp['Content-Security-Policy'] = "sandbox"
+        resp['X-Content-Type-Options'] = "nosniff"
+        resp['Cache-Control'] = "public, max-age=86400, immutable"
+        return resp
 
     try:
         from chitchat_api.infra import get_minio_client
         client = get_minio_client()
         bucket = os.getenv('MINIO_BUCKET', 'chitchat-media')
         if client:
-            obj = client.get_object(bucket, path)
-            data = obj.read()
-            obj.close()
-            obj.release_conn()
-            content_type, _ = mimetypes.guess_type(path)
-            return HttpResponse(data, content_type=content_type or 'application/octet-stream')
+            obj = client.get_object(bucket, safe_rel)
+            try:
+                data = obj.read()
+            finally:
+                obj.close()
+                obj.release_conn()
+            content_type, _ = mimetypes.guess_type(safe_rel)
+            if content_type == 'image/svg+xml':
+                content_type = 'application/octet-stream'
+            resp = HttpResponse(data, content_type=content_type or 'application/octet-stream')
+            resp['Content-Security-Policy'] = "sandbox"
+            resp['X-Content-Type-Options'] = "nosniff"
+            return resp
     except Exception:
         pass
 
     return HttpResponse(status=404)
 
 
+def readiness(request):
+    from django.db import connection
+    from django.core.cache import cache
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT 1')
+        cache.get('readiness')
+    except Exception:
+        return HttpResponse(status=503)
+    return HttpResponse('ready')
+
+
 urlpatterns = [
-    path('wecanseeyourname', admin_analytics_view, name='admin_analytics_custom_noslash'),
-    path('wecanseeyourname/', admin_analytics_view, name='admin_analytics_custom'),
+    path('readyz', readiness),
     path('admin/analytics/', admin_analytics_view, name='admin_analytics'),
     path('admin/', admin.site.urls),
     path('api/', include('chitchat_api.urls')),

@@ -1,6 +1,7 @@
 from django.shortcuts import render
 from django.contrib.admin.views.decorators import staff_member_required
 from django.http import HttpResponse
+from django.utils.html import escape
 from django.db.models import Count
 from chitchat_api.models import (
     ChitChatUser, SocialPost, SearchEvent, Story, Message, CloudFile
@@ -24,13 +25,17 @@ def admin_analytics_view(request):
         .order_by('-total')[:10]
     )
 
-    # 3. Top 10 posts of all time (by likes count)
-    all_posts = list(SocialPost.objects.all())
-    top_posts = sorted(all_posts, key=lambda p: len(p.likes or []), reverse=True)[:10]
+    # 3. Top 10 posts (bounded + prefetched to avoid N+1 and OOM)
+    recent_posts = list(
+        SocialPost.objects.select_related('author')
+        .annotate(comment_total=Count('comments'))
+        .order_by('-created_at')[:500]
+    )
+    top_posts = sorted(recent_posts, key=lambda p: len(p.likes or []), reverse=True)[:10]
 
-    # 4. Top 10 users of all time (by followers count)
-    all_users = list(ChitChatUser.objects.all())
-    top_users = sorted(all_users, key=lambda u: len(u.followers or []), reverse=True)[:10]
+    # 4. Top 10 users (bounded)
+    recent_users = list(ChitChatUser.objects.order_by('-created_at')[:1000])
+    top_users = sorted(recent_users, key=lambda u: len(u.followers or []), reverse=True)[:10]
 
     # Summary metrics
     counts = {
@@ -105,7 +110,7 @@ def admin_analytics_view(request):
                 <table>
                     <thead><tr><th>Query</th><th>Search Volume</th></tr></thead>
                     <tbody>
-                        {"".join(f"<tr><td><strong>{q['query']}</strong></td><td><span class='badge'>{q['total']}</span></td></tr>" for q in top_queries) if top_queries else "<tr><td colspan='2' style='color:#64748b;'>No query activity recorded</td></tr>"}
+                        {"".join(f"<tr><td><strong>{escape(str(q['query']))}</strong></td><td><span class='badge'>{int(q['total'])}</span></td></tr>" for q in top_queries) if top_queries else "<tr><td colspan='2' style='color:#64748b;'>No query activity recorded</td></tr>"}
                     </tbody>
                 </table>
             </div>
@@ -115,7 +120,7 @@ def admin_analytics_view(request):
                 <table>
                     <thead><tr><th>Username</th><th>Name</th><th>Views</th></tr></thead>
                     <tbody>
-                        {"".join(f"<tr><td>@{u['target_user__username']}</td><td>{u['target_user__full_name']}</td><td><span class='badge'>{u['total']}</span></td></tr>" for u in top_searched_users) if top_searched_users else "<tr><td colspan='3' style='color:#64748b;'>No user searches recorded</td></tr>"}
+                        {"".join(f"<tr><td>@{escape(str(u['target_user__username'] or ''))}</td><td>{escape(str(u['target_user__full_name'] or ''))}</td><td><span class='badge'>{int(u['total'])}</span></td></tr>" for u in top_searched_users) if top_searched_users else "<tr><td colspan='3' style='color:#64748b;'>No user searches recorded</td></tr>"}
                     </tbody>
                 </table>
             </div>
@@ -127,7 +132,7 @@ def admin_analytics_view(request):
                 <table>
                     <thead><tr><th>User</th><th>Followers</th><th>Following</th></tr></thead>
                     <tbody>
-                        {"".join(f"<tr><td><strong>@{u.username}</strong> ({u.full_name})</td><td><span class='badge'>{len(u.followers or [])}</span></td><td>{len(u.following or [])}</td></tr>" for u in top_users) if top_users else "<tr><td colspan='3' style='color:#64748b;'>No users found</td></tr>"}
+                        {"".join(f"<tr><td><strong>@{escape(str(u.username))}</strong> ({escape(str(u.full_name))})</td><td><span class='badge'>{len(u.followers or [])}</span></td><td>{len(u.following or [])}</td></tr>" for u in top_users) if top_users else "<tr><td colspan='3' style='color:#64748b;'>No users found</td></tr>"}
                     </tbody>
                 </table>
             </div>
@@ -137,7 +142,7 @@ def admin_analytics_view(request):
                 <table>
                     <thead><tr><th>Author</th><th>Caption</th><th>Likes</th><th>Comments</th></tr></thead>
                     <tbody>
-                        {"".join(f"<tr><td>@{p.author.username if p.author else 'Unknown'}</td><td>{(p.caption or '')[:40]}</td><td><span class='badge'>{len(p.likes or [])}</span></td><td>{p.comments.count()}</td></tr>" for p in top_posts) if top_posts else "<tr><td colspan='4' style='color:#64748b;'>No posts created yet</td></tr>"}
+                        {"".join(f"<tr><td>@{escape(str(p.author.username if p.author else 'Unknown'))}</td><td>{escape(str((p.caption or '')[:40]))}</td><td><span class='badge'>{len(p.likes or [])}</span></td><td>{int(getattr(p, 'comment_total', 0))}</td></tr>" for p in top_posts) if top_posts else "<tr><td colspan='4' style='color:#64748b;'>No posts created yet</td></tr>"}
                     </tbody>
                 </table>
             </div>

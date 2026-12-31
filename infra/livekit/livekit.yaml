@@ -1,3 +1,4 @@
+# DEV-ONLY DEFAULT CONFIGURATION — DO NOT USE THESE CREDENTIALS IN PRODUCTION
 port: 7880
 bind_addresses:
   - ""
@@ -8,7 +9,8 @@ rtc:
 redis:
   address: redis:6379
 keys:
-  devkey: secret
+  # Replace with a strong key/secret pair in production
+  devkey: CHANGE_ME_DEV_ONLY
 logging:
   level: info
 

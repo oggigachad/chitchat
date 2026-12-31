@@ -67,69 +67,54 @@ def get_redis_client():
         return None
 
 
+def minio_address() -> tuple[str, int]:
+    from urllib.parse import urlsplit
+
+    endpoint = os.getenv('MINIO_ENDPOINT', 'localhost')
+    parsed = urlsplit('//' + endpoint)
+    port = parsed.port or int(os.getenv('MINIO_API_PORT', os.getenv('MINIO_PORT', '9000')))
+    return parsed.hostname or 'localhost', port
+
+
 def probe_all_docker_infra():
     """
-    Probes all 12 containerized infrastructure services configured in docker-compose.yml.
+    Probes infrastructure services concurrently (max 0.5s total) with a 15-second Redis/memory cache,
+    returning only sanitized boolean health status (never internal hosts, ports, or bucket names).
     """
-    pg_ok = tcp_ping(os.getenv('POSTGRES_HOST', 'localhost'), int(os.getenv('POSTGRES_PORT', 5432)), 0.8)
-    redis_ok = tcp_ping(os.getenv('REDIS_HOST', 'localhost'), int(os.getenv('REDIS_PORT', 6379)), 0.8)
-    minio_ok = tcp_ping(os.getenv('MINIO_ENDPOINT', 'localhost'), int(os.getenv('MINIO_PORT', 9000)), 0.8)
-    rabbit_ok = tcp_ping(os.getenv('RABBITMQ_HOST', 'localhost'), int(os.getenv('RABBITMQ_PORT', 5672)), 0.8)
-    opensearch_ok = tcp_ping(os.getenv('OPENSEARCH_HOST', 'localhost'), int(os.getenv('OPENSEARCH_PORT', 9200)), 0.8)
-    kafka_ok = tcp_ping(os.getenv('KAFKA_HOST', 'localhost'), int(os.getenv('KAFKA_PORT', 9094)), 0.8)
-    livekit_ok = tcp_ping(os.getenv('LIVEKIT_HOST', 'localhost'), int(os.getenv('LIVEKIT_PORT', 7880)), 0.8)
-    coturn_ok = tcp_ping(os.getenv('COTURN_HOST', 'localhost'), int(os.getenv('COTURN_PORT', 3478)), 0.8)
-    clamav_ok = tcp_ping(os.getenv('CLAMAV_HOST', 'localhost'), int(os.getenv('CLAMAV_PORT', 3310)), 0.8)
+    from concurrent.futures import ThreadPoolExecutor
+    from django.core.cache import cache
 
-    return {
-        'postgres': {
-            'connected': pg_ok,
-            'host': os.getenv('POSTGRES_HOST', 'localhost'),
-            'port': int(os.getenv('POSTGRES_PORT', 5432)),
-        },
-        'redis': {
-            'connected': redis_ok,
-            'host': os.getenv('REDIS_HOST', 'localhost'),
-            'port': int(os.getenv('REDIS_PORT', 6379)),
-        },
-        'minio': {
-            'connected': minio_ok,
-            'endpoint': os.getenv('MINIO_ENDPOINT', 'localhost'),
-            'port': int(os.getenv('MINIO_PORT', 9000)),
-            'bucket': os.getenv('MINIO_BUCKET', 'chitchat-media'),
-        },
-        'rabbitmq': {
-            'connected': rabbit_ok,
-            'host': os.getenv('RABBITMQ_HOST', 'localhost'),
-            'port': int(os.getenv('RABBITMQ_PORT', 5672)),
-            'queue': 'chitchat_async_tasks',
-        },
-        'opensearch': {
-            'connected': opensearch_ok,
-            'url': os.getenv('OPENSEARCH_URL', f"http://{os.getenv('OPENSEARCH_HOST', 'localhost')}:{os.getenv('OPENSEARCH_PORT', 9200)}"),
-        },
-        'kafka': {
-            'connected': kafka_ok,
-            'brokers': f"{os.getenv('KAFKA_HOST', 'localhost')}:{os.getenv('KAFKA_PORT', 9094)}",
-        },
-        'livekit': {
-            'connected': livekit_ok,
-            'url': os.getenv('LIVEKIT_URL', f"ws://{os.getenv('LIVEKIT_HOST', 'localhost')}:{os.getenv('LIVEKIT_PORT', 7880)}"),
-        },
-        'coturn': {
-            'connected': coturn_ok,
-            'url': os.getenv('TURN_SERVER_URL', f"turn:{os.getenv('COTURN_HOST', 'localhost')}:{os.getenv('COTURN_PORT', 3478)}"),
-        },
-        'clamav': {
-            'connected': clamav_ok,
-            'host': os.getenv('CLAMAV_HOST', 'localhost'),
-            'port': int(os.getenv('CLAMAV_PORT', 3310)),
-        },
-        'prometheus': {
-            'enabled': True,
-            'endpoint': '/metrics',
-        },
+    cached = cache.get('infra:probe_status_v2')
+    if isinstance(cached, dict):
+        return cached
+
+    targets = {
+        'postgres': (os.getenv('POSTGRES_HOST', '127.0.0.1'), int(os.getenv('POSTGRES_PORT', 5432))),
+        'redis': (os.getenv('REDIS_HOST', '127.0.0.1'), int(os.getenv('REDIS_PORT', 6379))),
+        'minio': minio_address(),
+        'rabbitmq': (os.getenv('RABBITMQ_HOST', '127.0.0.1'), int(os.getenv('RABBITMQ_PORT', 5672))),
+        'opensearch': (os.getenv('OPENSEARCH_HOST', '127.0.0.1'), int(os.getenv('OPENSEARCH_PORT', 9200))),
+        'kafka': (os.getenv('KAFKA_HOST', '127.0.0.1'), int(os.getenv('KAFKA_PORT', 9094))),
+        'livekit': (os.getenv('LIVEKIT_HOST', '127.0.0.1'), int(os.getenv('LIVEKIT_PORT', 7880))),
+        'coturn': (os.getenv('COTURN_HOST', '127.0.0.1'), int(os.getenv('COTURN_PORT', 3478))),
+        'clamav': (os.getenv('CLAMAV_HOST', '127.0.0.1'), int(os.getenv('CLAMAV_PORT', 3310))),
     }
+
+    status = {}
+    with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+        futures = {
+            name: pool.submit(tcp_ping, '127.0.0.1' if host == 'localhost' else host, port, 0.5)
+            for name, (host, port) in targets.items()
+        }
+        for name, fut in futures.items():
+            try:
+                status[name] = {'connected': bool(fut.result(timeout=0.6))}
+            except Exception:
+                status[name] = {'connected': False}
+
+    status['prometheus'] = {'enabled': True}
+    cache.set('infra:probe_status_v2', status, timeout=15)
+    return status
 
 
 def scan_file_clamav(file_bytes: bytes) -> bool:
@@ -155,7 +140,9 @@ def scan_file_clamav(file_bytes: bytes) -> bool:
             return False
         return True
     except Exception:
-        # ClamAV container not reachable, allow with warning
+        # Fail closed in production when ClamAV is unreachable; allow in local dev
+        if os.getenv('APP_ENV', 'development').lower() == 'production':
+            return False
         return True
 
 
@@ -163,17 +150,18 @@ def get_minio_client():
     """
     Initializes and returns a MinIO client connected to docker minio container.
     """
-    endpoint = os.getenv('MINIO_ENDPOINT', 'localhost:9000')
-    if ':' not in endpoint:
-        endpoint = f"{endpoint}:9000"
+    host, port = minio_address()
+    endpoint = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
     access_key = os.getenv('MINIO_ROOT_USER', 'chitchat_minio')
     secret_key = os.getenv('MINIO_ROOT_PASSWORD', 'chitchat_minio_secret_2026')
     try:
+        import urllib3
         client = minio.Minio(
             endpoint,
             access_key=access_key,
             secret_key=secret_key,
-            secure=False
+            secure=False,
+            http_client=urllib3.PoolManager(timeout=urllib3.Timeout(connect=2, read=15), retries=False)
         )
         return client
     except Exception as e:
@@ -183,36 +171,17 @@ def get_minio_client():
 
 def upload_bytes_to_minio(file_bytes: bytes, filename: str, content_type: str = 'application/octet-stream') -> str:
     """
-    Uploads raw bytes to MinIO 'chitchat-media' bucket and returns the public MinIO URL.
-    Falls back gracefully if MinIO is unreachable.
+    Back up the local upload to MinIO and return its Django URL.
+    Refuse to publish unconfirmed writes.
     """
     client = get_minio_client()
-    bucket_name = 'chitchat-media'
+    bucket_name = os.getenv('MINIO_BUCKET', 'chitchat-media')
     if not client:
-        return f"/uploads/{filename}"
+        raise OSError('Object storage unavailable')
 
     try:
         if not client.bucket_exists(bucket_name):
             client.make_bucket(bucket_name)
-            policy = {
-                'Version': '2012-10-17',
-                'Statement': [
-                    {
-                        'Effect': 'Allow',
-                        'Principal': {'AWS': ['*']},
-                        'Action': ['s3:GetBucketLocation', 's3:ListBucket'],
-                        'Resource': [f'arn:aws:s3:::{bucket_name}']
-                    },
-                    {
-                        'Effect': 'Allow',
-                        'Principal': {'AWS': ['*']},
-                        'Action': ['s3:GetObject'],
-                        'Resource': [f'arn:aws:s3:::{bucket_name}/*']
-                    }
-                ]
-            }
-            client.set_bucket_policy(bucket_name, json.dumps(policy))
-
         stream = io.BytesIO(file_bytes)
         client.put_object(
             bucket_name=bucket_name,
@@ -221,10 +190,9 @@ def upload_bytes_to_minio(file_bytes: bytes, filename: str, content_type: str = 
             length=len(file_bytes),
             content_type=content_type
         )
-        return f"/{bucket_name}/{filename}"
-    except Exception as e:
-        print(f"[MinIO] Error uploading {filename}: {e}")
         return f"/uploads/{filename}"
+    except Exception as e:
+        raise OSError('Object storage write failed') from e
 
 
 def index_opensearch(index_name: str, doc_id: str, doc_body: dict):
@@ -245,33 +213,18 @@ def index_opensearch(index_name: str, doc_id: str, doc_body: dict):
 
 def publish_kafka_event(topic: str, key: str, payload: dict):
     """
-    Publishes real-time platform event to Apache Kafka cluster (localhost:9094).
-    Dispatches safely via thread pool so HTTP threads are never blocked.
+    Enqueues domain event into PostgreSQL TransactionalOutbox for batched, reliable
+    Celery Beat relay to Apache Kafka (zero per-event thread or TCP producer spawning).
     """
-    import threading
-    def _send():
-        try:
-            import asyncio
-            from aiokafka import AIOKafkaProducer
-            async def _async_send():
-                producer = AIOKafkaProducer(
-                    bootstrap_servers=f"{os.getenv('KAFKA_HOST', 'localhost')}:{os.getenv('KAFKA_PORT', 9094)}"
-                )
-                await producer.start()
-                try:
-                    await producer.send_and_wait(
-                        topic=topic,
-                        key=key.encode('utf-8'),
-                        value=json.dumps(payload).encode('utf-8')
-                    )
-                finally:
-                    await producer.stop()
-            asyncio.run(_async_send())
-        except Exception as e:
-            # Silently degrade if Kafka broker is undergoing leader election
-            pass
-
-    threading.Thread(target=_send, daemon=True).start()
-
-
-
+    try:
+        from .models import TransactionalOutbox
+        clean_payload = json.loads(json.dumps(payload, default=str)) if isinstance(payload, (dict, list)) else {}
+        TransactionalOutbox.objects.create(
+            topic=topic or 'chitchat-social-events',
+            key=str(key or 'sys')[:255],
+            payload=clean_payload,
+        )
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception('Could not persist Kafka event for %s', topic)
+        raise

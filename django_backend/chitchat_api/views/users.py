@@ -16,13 +16,20 @@ from ..sio import emit_event_sync
 from .common import (
     JWT_SECRET, require_auth, get_authenticated_user,
     record_audit, create_user_notification, generate_key_bundle,
-    generate_username_suggestions
+    generate_username_suggestions, check_spam_and_enforce_ban
 )
 
 @api_view(['GET'])
 @require_auth
 def get_all_users(request):
-    users = [u.to_safe_dict() for u in ChitChatUser.objects.exclude(id=request.user_obj.id).order_by('-created_at')]
+    me = request.user_obj
+    blocked_ids = set(str(x) for x in (me.blocked_users or []))
+    qs = ChitChatUser.objects.exclude(id=me.id).exclude(id__in=blocked_ids).order_by('-created_at')[:100]
+    users = [
+        u.to_safe_dict()
+        for u in qs
+        if str(me.id) not in [str(b) for b in (u.blocked_users or [])]
+    ]
     return Response({'users': users})
 
 
@@ -31,12 +38,13 @@ def get_all_users(request):
 def update_profile(request):
     user = request.user_obj
     if request.method == 'GET':
-        return Response({'user': user.to_safe_dict()})
+        return Response({'user': user.to_self_dict()})
     data = request.data
     import re
     emoji_pattern = re.compile(r'[\U00010000-\U0010ffff\u2600-\u27bf\u2300-\u23ff\u2b50\u2b55\u200d\ufe0f]')
 
     was_private = bool(user.is_private)
+    updates = {}
     for field in ['full_name', 'username', 'bio', 'status', 'presence', 'avatar_url', 'cover_url', 'dnd_enabled', 'is_private', 'birthday', 'location', 'notification_mode', 'is_onboarded']:
         camel = ''.join(w.capitalize() if i > 0 else w for i, w in enumerate(field.split('_')))
         val = data.get(camel) if camel in data else data.get(field)
@@ -47,35 +55,54 @@ def update_profile(request):
                 val = emoji_pattern.sub('', val).strip()
             elif field in ['is_private', 'dnd_enabled', 'is_onboarded']:
                 val = bool(val)
+            updates[field] = val
+
+    if 'username' in updates:
+        new_uname = updates['username']
+        if not re.match(r'^[a-zA-Z0-9._]{3,30}$', new_uname):
+            return Response({'error': 'Username must be 3-30 characters and contain only letters, numbers, periods, and underscores.'}, status=400)
+        if new_uname.lower() != (user.username or '').lower():
+            if ChitChatUser.objects.filter(username__iexact=new_uname).exclude(id=user.id).exists():
+                return Response({'error': f"The username '{new_uname}' is already taken."}, status=400)
+
+    for url_field in ('avatar_url', 'cover_url'):
+        if url_field in updates and updates[url_field]:
+            u_val = str(updates[url_field])
+            if not (u_val.startswith('http://') or u_val.startswith('https://') or u_val.startswith('/')):
+                return Response({'error': f'Invalid URL for {url_field}. Must start with http://, https://, or /.'}, status=400)
+
+    with transaction.atomic():
+        user = ChitChatUser.objects.select_for_update().filter(id=user.id).first()
+        for field, val in updates.items():
             setattr(user, field, val)
 
-    # If switching from Private -> Public, automatically approve pending follow requests
-    if was_private and not user.is_private:
-        pending_reqs = [str(x) for x in (getattr(user, 'follow_requests', []) or [])]
-        if pending_reqs:
-            followers = [str(x) for x in (user.followers or [])]
-            me_id_str = str(user.id)
-            for req_uid in pending_reqs:
-                if req_uid not in followers:
-                    followers.append(req_uid)
-                req_user = ChitChatUser.objects.filter(id=req_uid).first()
-                if req_user:
+        # If switching from Private -> Public, automatically approve pending follow requests
+        if was_private and not user.is_private:
+            pending_reqs = [str(x) for x in (getattr(user, 'follow_requests', []) or [])]
+            if pending_reqs:
+                followers = [str(x) for x in (user.followers or [])]
+                me_id_str = str(user.id)
+                for req_user in ChitChatUser.objects.select_for_update().filter(id__in=pending_reqs):
+                    req_uid = str(req_user.id)
+                    if req_uid not in followers:
+                        followers.append(req_uid)
                     req_following = [str(x) for x in (req_user.following or [])]
                     if me_id_str not in req_following:
                         req_following.append(me_id_str)
                         req_user.following = req_following
                         req_user.save(update_fields=['following'])
-            user.followers = followers
-            user.follow_requests = []
+                user.followers = followers
+                user.follow_requests = []
 
-    if 'mutedConversations' in data:
-        user.muted_conversations = data['mutedConversations']
+        if 'mutedConversations' in data:
+            user.muted_conversations = data['mutedConversations']
 
-    user.save()
-    emit_event_sync('presence:update', {'userId': user.id, 'presence': user.presence})
-    emit_event_sync('user:updated', user.to_safe_dict())
+        user.save()
+    effective_pres = 'offline' if user.presence == 'invisible' else user.presence
+    emit_event_sync('presence:update', {'userId': user.id, 'presence': effective_pres})
+    emit_event_sync('user:updated', user.to_self_dict(), room=f"user:{user.id}")
     emit_event_sync('users:updated', {})
-    return Response({'user': user.to_safe_dict()})
+    return Response({'user': user.to_self_dict()})
 
 
 @api_view(['GET'])
@@ -280,7 +307,7 @@ def get_suggestions(request):
     scored_candidates.sort(key=lambda x: x[0])
     suggested_users = [item[1] for item in scored_candidates[:10]]
 
-    suggested_posts = [p.to_dict() for p in SocialPost.objects.exclude(author_id=me.id).order_by('-created_at')[:12]]
+    suggested_posts = [p.to_dict() for p in SocialPost.objects.exclude(author_id=me.id).select_related('author').prefetch_related('comments__author').order_by('-created_at')[:12]]
     return Response({'users': suggested_users, 'posts': suggested_posts})
 
 
@@ -329,6 +356,12 @@ def toggle_follow(request, user_id):
         followers = [str(x) for x in (target.followers or [])]
         target_requests = [str(x) for x in (getattr(target, 'follow_requests', []) or [])]
 
+        desired = request.data.get('following')
+        if isinstance(desired, bool) and desired == (target_id in following or me_id in target_requests):
+            return Response({'isFollowing': target_id in following, 'isPending': me_id in target_requests,
+                             'followersCount': len(followers), 'followingCount': len(following),
+                             'me': me.to_self_dict(), 'target': target.to_safe_dict()})
+
         if target_id in following:
             following = [x for x in following if x != target_id]
             followers = [x for x in followers if x != me_id]
@@ -347,7 +380,7 @@ def toggle_follow(request, user_id):
                 'isPending': False,
                 'followersCount': len(followers),
                 'followingCount': len(following),
-                'me': me.to_safe_dict(),
+                'me': me.to_self_dict(),
                 'target': target.to_safe_dict(),
             })
         else:
@@ -356,23 +389,22 @@ def toggle_follow(request, user_id):
                     target_requests.append(me_id)
                     target.follow_requests = target_requests
                     target.save(update_fields=['follow_requests'])
-                if getattr(target, 'notification_mode', 'active') == 'active':
-                    create_user_notification(
-                        target.id,
-                        'FOLLOW_REQUEST',
-                        'Follow Request',
-                        f"@{me.username} requested to follow you.",
-                        actor_id=me.id,
-                        metadata={'action_needed': True, 'actor_username': me.username, 'actor_avatar': me.avatar_url or '/default_avatar.svg', 'target_id': target.id}
-                    )
-                emit_event_sync('user:follow_request', {'targetId': target.id, 'requesterId': me.id, 'requesterUsername': me.username})
-                emit_event_sync('users:updated', {'userId': me_id, 'targetId': target_id})
+                create_user_notification(
+                    target.id,
+                    'FOLLOW_REQUEST',
+                    'Follow Request',
+                    f"@{me.username} requested to follow you.",
+                    actor_id=me.id,
+                    metadata={'action_needed': True, 'actor_username': me.username, 'actor_avatar': me.avatar_url or '/default_avatar.svg', 'target_id': target.id}
+                )
+                emit_event_sync('user:follow_request', {'targetId': target.id, 'requesterId': me.id, 'requesterUsername': me.username}, room=f"user:{target.id}")
+                emit_event_sync('users:updated', {'userId': me_id, 'targetId': target_id}, room=f"user:{target.id}")
                 return Response({
                     'isFollowing': False,
                     'isPending': True,
                     'followersCount': len(followers),
                     'followingCount': len(following),
-                    'me': me.to_safe_dict(),
+                    'me': me.to_self_dict(),
                     'target': target.to_safe_dict(),
                 })
             else:
@@ -380,6 +412,8 @@ def toggle_follow(request, user_id):
                     following.append(target_id)
                 if me_id not in followers:
                     followers.append(me_id)
+                target_requests = [x for x in target_requests if x != me_id]
+                target.follow_requests = target_requests
                 is_following = True
                 is_pending = False
                 if getattr(target, 'notification_mode', 'active') == 'active':
@@ -391,7 +425,7 @@ def toggle_follow(request, user_id):
                         actor_id=me.id,
                         metadata={'actor_username': me.username, 'actor_avatar': me.avatar_url or '/default_avatar.svg'}
                     )
-                emit_event_sync('user:followed', {'targetId': target.id, 'followerId': me.id, 'followerUsername': me.username})
+                emit_event_sync('user:followed', {'targetId': target.id, 'followerId': me.id, 'followerUsername': me.username}, room=f"user:{target.id}")
 
         me.following = following
         target.followers = followers
@@ -401,10 +435,10 @@ def toggle_follow(request, user_id):
         if is_following:
             _promote_pending_direct_conversations(recipient_id=me_id, sender_id=target_id)
 
-    me_dict = me.to_safe_dict()
+    me_self = me.to_self_dict()
     target_dict = target.to_safe_dict()
-    emit_event_sync('user:updated', me_dict, room=f"user:{me_id}")
-    emit_event_sync('user:updated', target_dict, room=f"user:{target_id}")
+    emit_event_sync('user:updated', me_self, room=f"user:{me_id}")
+    emit_event_sync('user:updated', target.to_self_dict(), room=f"user:{target_id}")
     emit_event_sync('users:updated', {'userId': me_id, 'targetId': target_id})
     try:
         from ..infra import publish_kafka_event
@@ -422,7 +456,7 @@ def toggle_follow(request, user_id):
         'isPending': is_pending,
         'followersCount': len(followers),
         'followingCount': len(following),
-        'me': me_dict,
+        'me': me_self,
         'target': target_dict,
     })
 
@@ -454,21 +488,28 @@ def block_user(request, user_id):
                 target.followers = [str(x) for x in (target.followers or []) if str(x) != me_id]
                 target.follow_requests = [str(x) for x in (target.follow_requests or []) if str(x) != me_id]
                 target.save(update_fields=['following', 'followers', 'follow_requests'])
+            Notification.objects.filter(
+                Q(user_id=me.id, actor_id=user_id_str) | Q(user_id=user_id_str, actor_id=me.id),
+                type='FOLLOW_REQUEST',
+            ).delete()
 
         me.blocked_users = blocked
         me.save(update_fields=['blocked_users', 'following', 'followers', 'follow_requests'])
 
-    emit_event_sync('user:updated', me.to_safe_dict(), room=f"user:{me_id}")
+    emit_event_sync('user:updated', me.to_self_dict(), room=f"user:{me_id}")
     if target:
-        emit_event_sync('user:updated', target.to_safe_dict(), room=f"user:{user_id_str}")
+        emit_event_sync('user:updated', target.to_self_dict(), room=f"user:{user_id_str}")
     record_audit(me.id, 'USER_BLOCKED' if is_blocked else 'USER_UNBLOCKED', {'targetUserId': user_id_str}, request)
-    return Response({'success': True, 'blocked': is_blocked, 'me': me.to_safe_dict()})
+    return Response({'success': True, 'blocked': is_blocked, 'me': me.to_self_dict()})
 
 
 @api_view(['POST'])
 @require_auth
 def report_user(request, user_id):
     me = request.user_obj
+    spam_resp = check_spam_and_enforce_ban(me, 'report_user', max_per_min=8, ban_days=5)
+    if spam_resp is not None:
+        return spam_resp
     reason = request.data.get('reason', 'Spam/Abuse')
     details = request.data.get('details', '')
     UserReport.objects.create(
@@ -490,7 +531,7 @@ def security_overview(request):
     return Response({
         'sessions': sessions,
         'auditLogs': audit,
-        'signalKeyBundle': user.to_safe_dict().get('signalKeyBundle'),
+        'signalKeyBundle': user.to_self_dict().get('signalKeyBundle'),
         'blockedUsers': user.blocked_users or []
     })
 
@@ -505,14 +546,21 @@ def rotate_keys(request):
     user.signal_fingerprint = fingerprint
     user.save()
     record_audit(user.id, 'SIGNAL_KEYS_ROTATED', {'fingerprint': fingerprint}, request)
-    return Response({'success': True, 'bundle': user.to_safe_dict().get('signalKeyBundle')})
+    return Response({'success': True, 'bundle': user.to_self_dict().get('signalKeyBundle')})
 
 
 @api_view(['DELETE'])
 @require_auth
 def revoke_session(request, session_id):
     user = request.user_obj
-    UserSession.objects.filter(id=session_id, user=user).delete()
+    sess = UserSession.objects.filter(id=session_id, user=user).first()
+    if sess:
+        if sess.jwt_token:
+            JWTAuthRecord.objects.filter(user=user, access_token=sess.jwt_token).update(is_revoked=True)
+        if sess.refresh_token:
+            JWTAuthRecord.objects.filter(user=user, refresh_token=sess.refresh_token).update(is_revoked=True)
+        sess.delete()
+    JWTAuthRecord.objects.filter(Q(id=session_id) | Q(session_id=session_id), user=user).update(is_revoked=True)
     record_audit(user.id, 'SESSION_REVOKED', {'sessionId': session_id}, request)
     return Response({'success': True})
 
@@ -574,9 +622,9 @@ def get_user_profile(request, username):
         for p in SocialPost.objects.filter(author_id=user.id, is_archived=False)
         .select_related('author')
         .prefetch_related('comments__author')
-        .order_by('-created_at')
+        .order_by('-created_at')[:100]
     ]
-    highlights = [h.to_dict() for h in Highlight.objects.filter(author_id=user.id).order_by('-created_at')]
+    highlights = [h.to_dict() for h in Highlight.objects.filter(author_id=user.id).select_related('author').order_by('-created_at')[:100]]
     me = request.user_obj
     target_id_str = str(user.id)
     me_id_str = str(me.id)
@@ -614,28 +662,74 @@ def get_user_profile(request, username):
 @require_auth
 def qr_follow(request):
     """
-    One-way direct follow via QR code / AirDrop handshake.
+    Follow or send follow-request via QR code / AirDrop handshake, strictly honoring blocks and private-account approval.
     """
-    me = request.user_obj
+    me_id = str(request.user_obj.id)
     target_handle = (request.data.get('targetUsername') or request.data.get('targetUserId') or '').strip().lstrip('@')
-    target = ChitChatUser.objects.filter(username__iexact=target_handle).first() or \
-             ChitChatUser.objects.filter(id=target_handle).first()
-    if not target:
-        return Response({'error': f'User "{target_handle}" not found'}, status=404)
-    if target.id == me.id:
-        return Response({'error': 'You cannot follow yourself'}, status=400)
+    if not target_handle:
+        return Response({'error': 'Target username required'}, status=400)
 
-    following = me.following or []
-    followers = target.followers or []
+    with transaction.atomic():
+        me = ChitChatUser.objects.select_for_update().filter(id=me_id).first()
+        target = (
+            ChitChatUser.objects.select_for_update().filter(username__iexact=target_handle).first()
+            or ChitChatUser.objects.select_for_update().filter(id=target_handle).first()
+        )
+        if not me or not target:
+            return Response({'error': f'User "{target_handle}" not found'}, status=404)
+        if str(target.id) == me_id:
+            return Response({'error': 'You cannot follow yourself'}, status=400)
 
-    if target.id not in following:
-        following.append(target.id)
+        target_id = str(target.id)
+        if target_id in [str(x) for x in (me.blocked_users or [])] or me_id in [str(x) for x in (target.blocked_users or [])]:
+            return Response({'error': 'Cannot follow this user due to privacy settings.'}, status=403)
+
+        following = [str(x) for x in (me.following or [])]
+        followers = [str(x) for x in (target.followers or [])]
+        target_requests = [str(x) for x in (target.follow_requests or [])]
+
+        if target_id in following:
+            return Response({
+                'success': True,
+                'isFollowing': True,
+                'isPending': False,
+                'me': me.to_self_dict(),
+                'targetUser': target.to_safe_dict(),
+                'followersCount': len(followers),
+            })
+
+        if target.is_private:
+            if me_id not in target_requests:
+                target_requests.append(me_id)
+                target.follow_requests = target_requests
+                target.save(update_fields=['follow_requests'])
+                create_user_notification(
+                    target.id,
+                    'FOLLOW_REQUEST',
+                    'AirDrop Follow Request',
+                    f"@{me.username} requested to follow you via AirDrop / QR.",
+                    actor_id=me.id,
+                    metadata={'action_needed': True, 'actor_username': me.username, 'actor_avatar': me.avatar_url or '/default_avatar.svg', 'target_id': target.id}
+                )
+            return Response({
+                'success': True,
+                'isFollowing': False,
+                'isPending': True,
+                'me': me.to_self_dict(),
+                'targetUser': target.to_safe_dict(),
+                'followersCount': len(followers),
+            })
+
+        following.append(target_id)
+        if me_id not in followers:
+            followers.append(me_id)
+        target_requests = [x for x in target_requests if x != me_id]
         me.following = following
-        me.save()
-    if me.id not in followers:
-        followers.append(me.id)
         target.followers = followers
-        target.save()
+        target.follow_requests = target_requests
+        me.save(update_fields=['following'])
+        target.save(update_fields=['followers', 'follow_requests'])
+        _promote_pending_direct_conversations(recipient_id=me_id, sender_id=target_id)
 
     create_user_notification(
         target.id,
@@ -651,15 +745,22 @@ def qr_follow(request):
         'followerId': me.id,
         'followerUsername': me.username,
         'followersCount': len(followers)
-    })
-    emit_event_sync('user:updated', me.to_safe_dict(), room=f"user:{me.id}")
-    emit_event_sync('user:updated', target.to_safe_dict(), room=f"user:{target.id}")
+    }, room=f"user:{target.id}")
+    emit_event_sync('user:follow_update', {
+        'targetId': target.id,
+        'followerId': me.id,
+        'followerUsername': me.username,
+        'followersCount': len(followers)
+    }, room=f"user:{me.id}")
+    emit_event_sync('user:updated', me.to_self_dict(), room=f"user:{me.id}")
+    emit_event_sync('user:updated', target.to_self_dict(), room=f"user:{target.id}")
     emit_event_sync('users:updated', {'userId': str(me.id), 'targetId': str(target.id)})
 
     return Response({
         'success': True,
         'isFollowing': True,
-        'me': me.to_safe_dict(),
+        'isPending': False,
+        'me': me.to_self_dict(),
         'targetUser': target.to_safe_dict(),
         'followersCount': len(followers)
     })

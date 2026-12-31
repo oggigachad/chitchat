@@ -36,7 +36,9 @@ BY BIASLOOP
 Reset your password
 
 We received a request to reset your ChitChat account password.
-Click the link below to securely create a new password:
+Your verification code is {code}. It expires in 10 minutes.
+
+Or click the link below to securely create a new password:
 
 {confirmation_url}
 
@@ -70,7 +72,7 @@ Secure conversations. Meaningful connections.
     </h2>
 
     <p style="font-size:14px;line-height:1.7;color:#666;text-align:center;">
-      We received a request to reset your ChitChat account password.
+      Your verification code is <strong>{code}</strong>. It expires in 10 minutes.
       Click the button below to securely create a new password.
     </p>
 
@@ -112,7 +114,7 @@ Enter the following verification code to securely access your ChitChat account:
 
 {code}
 
-This code is valid for a limited time. Never share it with anyone.
+This code is valid for 10 minutes. Never share it with anyone.
 If you didn't request this code, ignore this email.
 
 Secure conversations. Meaningful connections.
@@ -148,7 +150,7 @@ Secure conversations. Meaningful connections.
     </div>
 
     <p style="text-align:center;font-size:12px;color:#888;line-height:1.6;">
-      This code is valid for a limited time. Never share it with anyone.
+      This code is valid for 10 minutes. Never share it with anyone.
       If you didn't request this code, ignore this email.
     </p>
 
@@ -164,22 +166,15 @@ Secure conversations. Meaningful connections.
 </body>
 </html>"""
 
-    from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', 'ChitChat & BiasLoop <noreply@chitchat.biasloop.internal>')
-
-    try:
-        send_mail(
-            subject=subject,
-            message=plain_message,
-            from_email=from_email,
-            recipient_list=[email],
-            html_message=html_message,
-            fail_silently=False,
-        )
-        print(f"[CELERY WORKER] Real email dispatched successfully via SMTP to {email} for {purpose}")
-    except Exception as e:
-        print(f"[CELERY WORKER] Fallback dispatch for {email} ({e}):\n{plain_message}")
-
-    return {'email': email, 'code': code, 'status': 'sent', 'purpose': purpose}
+    if settings.EMAIL_BACKEND == 'django.core.mail.backends.smtp.EmailBackend' and (
+        not settings.EMAIL_HOST_USER or not settings.EMAIL_HOST_PASSWORD
+    ):
+        from django.core.exceptions import ImproperlyConfigured
+        raise ImproperlyConfigured('Gmail sender or app password missing')
+    if send_mail(subject, plain_message, settings.DEFAULT_FROM_EMAIL, [email],
+                 html_message=html_message, fail_silently=False) != 1:
+        raise RuntimeError('Mail backend did not accept the OTP')
+    return {'status': 'sent'}
 
 
 @app.task(name='tasks.dispatch_login_alert_email')
@@ -389,25 +384,28 @@ def relay_transactional_outbox():
     import json
     from django.db import transaction
     from django.utils import timezone
-    from .models import TransactionalOutbox
+    from .models import OutboxStatus, TransactionalOutbox
     from aiokafka import AIOKafkaProducer
 
-    bootstrap_servers = os.getenv('KAFKA_BOOTSTRAP_SERVERS', 'localhost:9094')
+    from django.core.cache import cache
+    cache.set('outbox:worker:last_run', timezone.now().isoformat(), 60)
+    bootstrap_servers = os.getenv('KAFKA_BOOTSTRAP_SERVERS') or os.getenv('KAFKA_BROKERS', 'localhost:9094')
 
     with transaction.atomic():
         pending = list(
             TransactionalOutbox.objects.select_for_update(skip_locked=True)
-            .filter(processed=False)
+            .filter(processed=False, status=OutboxStatus.PENDING)
             .order_by('created_at')[:50]
         )
         if not pending:
             return {'relayed': 0}
 
+        sent_ids = []
+
         async def _send_batch():
             producer = AIOKafkaProducer(bootstrap_servers=bootstrap_servers)
-            await producer.start()
-            sent_ids = []
             try:
+                await producer.start()
                 for item in pending:
                     topic = item.topic or 'chitchat-social-events'
                     key = (item.key or '').encode('utf-8')
@@ -416,14 +414,68 @@ def relay_transactional_outbox():
                     sent_ids.append(item.id)
             finally:
                 await producer.stop()
-            return sent_ids
 
+        result = {}
         try:
-            sent_ids = asyncio.run(_send_batch())
-            now = timezone.now()
-            TransactionalOutbox.objects.filter(id__in=sent_ids).update(processed=True, processed_at=now)
-            print(f"[CELERY BEAT] Successfully relayed {len(sent_ids)} outbox event(s) to Kafka ({bootstrap_servers})")
-            return {'relayed': len(sent_ids)}
-        except Exception as e:
-            print(f"[CELERY BEAT] Warning during Kafka outbox relay: {e}")
-            return {'relayed': 0, 'error': str(e)}
+            asyncio.run(_send_batch())
+        except Exception as exc:
+            result['error'] = str(exc)
+            print(f"[CELERY BEAT] Warning during Kafka outbox relay: {exc}")
+
+        # QuerySet.update bypasses save(). Persist every acknowledged event,
+        # including those sent before a later message failed.
+        if sent_ids:
+            TransactionalOutbox.objects.filter(id__in=sent_ids).update(
+                status=OutboxStatus.PROCESSED, processed=True, processed_at=timezone.now()
+            )
+        return {**result, 'relayed': len(sent_ids)}
+
+
+@app.task(name='tasks.expire_presence')
+def expire_presence():
+    import time
+    from datetime import timedelta
+    import redis
+    from .models import ChitChatUser
+    from django.utils import timezone
+    client = redis.Redis.from_url(settings.CHAT_REDIS_URL, decode_responses=True, socket_timeout=2)
+    now = int(time.time())
+    for uid in client.zrangebyscore('presence:expiry', '-inf', now, start=0, num=500):
+        # Claim only the exact expired member. A concurrent heartbeat renews its score.
+        claimed = client.eval("""
+            local score = redis.call('ZSCORE', KEYS[1], ARGV[1])
+            if score and tonumber(score) <= tonumber(ARGV[2]) then
+                return redis.call('ZREM', KEYS[1], ARGV[1])
+            end
+            return 0
+        """, 1, 'presence:expiry', uid, now)
+        if claimed:
+            ChitChatUser.objects.filter(pk=uid, presence='online',
+                last_seen__lt=timezone.now()-timedelta(seconds=90)).update(
+                    presence='offline', last_seen=timezone.now())
+
+
+@app.task(name='tasks.expire_shares_and_calls')
+def expire_shares_and_calls():
+    from datetime import timedelta
+    from django.db import transaction
+    from django.utils import timezone
+    from .models import CloudFile, CallSession
+    from .sio import emit_event_sync
+
+    now = timezone.now()
+    CloudFile.objects.filter(share_expires__lte=now).update(share_token=None, share_expires=None)
+    # A room with no remaining browser cannot send a final heartbeat.
+    with transaction.atomic():
+        sessions = CallSession.objects.select_for_update(skip_locked=True).filter(
+            ended_at=None, started_at__lt=now-timedelta(seconds=60),
+            status__in=['active','ringing'], participants__contains=[{'callState':'joined'}])
+        for call in sessions:
+            if any(p['callState'] == 'joined' and now.timestamp() - p.get('seen',0) < 60
+                   for p in call.participants):
+                continue
+            call.ended_at = now
+            call.duration = int((now-call.started_at).total_seconds())
+            call.status = 'missed' if call.status == 'ringing' else 'ended'
+            call.save()
+            emit_event_sync('call:ended', call.to_dict(), room=[f"user:{p['id']}" for p in call.participants])

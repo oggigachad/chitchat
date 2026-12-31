@@ -1,6 +1,59 @@
+import os
 import uuid
 from django.db import models
 from django.utils import timezone
+
+
+class PresenceStatus(models.TextChoices):
+    ONLINE = 'online', 'Online'
+    OFFLINE = 'offline', 'Offline'
+    BUSY = 'busy', 'Busy'
+    INVISIBLE = 'invisible', 'Invisible'
+
+
+class NotificationMode(models.TextChoices):
+    ACTIVE = 'active', 'Active'
+    PAUSED = 'paused', 'Paused'
+    STOPPED = 'stopped', 'Stopped'
+
+
+class ConversationStatus(models.TextChoices):
+    ACTIVE = 'active', 'Active'
+    PENDING_REQUEST = 'pending_request', 'Pending Request'
+    DECLINED = 'declined', 'Declined'
+
+
+class MessageStatus(models.TextChoices):
+    SENT = 'sent', 'Sent'
+    DELIVERED = 'delivered', 'Delivered'
+    READ = 'read', 'Read'
+
+
+class CallStatus(models.TextChoices):
+    RINGING = 'ringing', 'Ringing'
+    ACTIVE = 'active', 'Active'
+    ENDED = 'ended', 'Ended'
+    MISSED = 'missed', 'Missed'
+
+
+class TaskStatus(models.TextChoices):
+    TODO = 'todo', 'To Do'
+    IN_PROGRESS = 'in_progress', 'In Progress'
+    REVIEW = 'review', 'Review'
+    DONE = 'done', 'Done'
+
+
+class ReportStatus(models.TextChoices):
+    PENDING = 'pending', 'Pending'
+    RESOLVED = 'resolved', 'Resolved'
+    DISMISSED = 'dismissed', 'Dismissed'
+
+
+class OutboxStatus(models.TextChoices):
+    PENDING = 'pending', 'Pending'
+    PROCESSING = 'processing', 'Processing'
+    PROCESSED = 'processed', 'Processed'
+    FAILED = 'failed', 'Failed'
 
 
 class ChitChatUser(models.Model):
@@ -14,7 +67,7 @@ class ChitChatUser(models.Model):
     cover_url = models.TextField(blank=True, default='')
     bio = models.TextField(blank=True, default='')
     status = models.CharField(max_length=255, default='', blank=True)
-    presence = models.CharField(max_length=50, default='offline') # online, offline, busy, invisible
+    presence = models.CharField(max_length=50, choices=PresenceStatus.choices, default=PresenceStatus.OFFLINE)
     last_seen = models.DateTimeField(null=True, blank=True)
     is_verified = models.BooleanField(default=False)
     badges = models.JSONField(default=list)
@@ -30,34 +83,58 @@ class ChitChatUser(models.Model):
     birthday = models.CharField(max_length=100, blank=True, default='')
     location = models.CharField(max_length=255, blank=True, default='')
     is_private = models.BooleanField(default=False)
-    notification_mode = models.CharField(max_length=50, default='active') # active, paused, stopped
+    notification_mode = models.CharField(max_length=50, choices=NotificationMode.choices, default=NotificationMode.ACTIVE)
     bookmarks = models.JSONField(default=list)
     is_onboarded = models.BooleanField(default=False)
     current_note = models.JSONField(default=dict, blank=True)
+    banned_until = models.DateTimeField(null=True, blank=True)
+    ban_reason = models.CharField(max_length=255, blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
         return f"{self.username} ({self.full_name})"
 
     def to_safe_dict(self):
+        """
+        Public-safe user representation: never exposes private email, phone, birthday,
+        block lists, muted chats, bookmarks, follow requests, or Signal key bundles.
+        """
         avatar = self.avatar_url or '/default_avatar.svg'
         if not avatar or any(x in avatar.lower() for x in ['bottts', 'dicebear', 'identicon', 'robohash', 'robot']):
             avatar = '/default_avatar.svg'
+        effective_presence = 'offline' if self.presence == 'invisible' else self.presence
         return {
             'id': str(self.id),
             'username': self.username,
-            'email': self.email,
-            'mobile': self.mobile or '',
             'fullName': self.full_name,
             'avatar': avatar,
             'avatarUrl': avatar,
             'coverUrl': self.cover_url or '',
             'bio': self.bio or '',
             'status': self.status or '',
-            'presence': self.presence,
+            'presence': effective_presence,
             'lastSeen': self.last_seen.isoformat() if self.last_seen else (self.created_at.isoformat() if self.created_at else None),
             'isVerified': self.is_verified,
             'badges': self.badges or [],
+            'followers': [] if self.is_private else (self.followers or []),
+            'following': [] if self.is_private else (self.following or []),
+            'followersCount': len(self.followers or []),
+            'followingCount': len(self.following or []),
+            'location': getattr(self, 'location', '') or '',
+            'isPrivate': self.is_private,
+            'currentNote': self.current_note or {},
+            'createdAt': self.created_at.isoformat() if self.created_at else timezone.now().isoformat(),
+        }
+
+    def to_self_dict(self):
+        """
+        Full account representation strictly for the authenticated account owner (/auth/me, /users/profile).
+        """
+        base = self.to_safe_dict()
+        base.update({
+            'email': self.email,
+            'mobile': self.mobile or '',
+            'presence': self.presence,
             'signalKeyBundle': {
                 'identityKey': self.signal_identity_key,
                 'signedPreKey': self.signal_signed_prekey,
@@ -70,14 +147,11 @@ class ChitChatUser(models.Model):
             'following': self.following or [],
             'followRequests': getattr(self, 'follow_requests', []) or [],
             'birthday': self.birthday or '',
-            'location': getattr(self, 'location', '') or '',
-            'isPrivate': self.is_private,
             'notificationMode': getattr(self, 'notification_mode', 'active'),
             'bookmarks': getattr(self, 'bookmarks', []) or [],
             'isOnboarded': getattr(self, 'is_onboarded', False),
-            'currentNote': self.current_note or {},
-            'createdAt': self.created_at.isoformat() if self.created_at else timezone.now().isoformat(),
-        }
+        })
+        return base
 
 
 class UserSession(models.Model):
@@ -89,7 +163,7 @@ class UserSession(models.Model):
     device = models.CharField(max_length=255, default='Web Client')
     ip = models.CharField(max_length=100, default='127.0.0.1')
     user_agent = models.TextField(default='Browser')
-    last_active = models.DateTimeField(auto_now=True)
+    last_active = models.DateTimeField(auto_now=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def to_dict(self):
@@ -109,13 +183,14 @@ class UserSession(models.Model):
 class JWTAuthRecord(models.Model):
     id = models.CharField(primary_key=True, max_length=100, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(ChitChatUser, on_delete=models.CASCADE, related_name='jwt_records')
+    session_id = models.CharField(max_length=100, blank=True, default='', db_index=True)
     access_token = models.TextField()
     refresh_token = models.TextField()
     supabase_uid = models.CharField(max_length=150, blank=True, default='')
     device = models.CharField(max_length=255, default='Web Client')
     ip = models.CharField(max_length=100, default='127.0.0.1')
     user_agent = models.TextField(default='Browser')
-    is_revoked = models.BooleanField(default=False)
+    is_revoked = models.BooleanField(default=False, db_index=True)
     expires_at = models.DateTimeField()
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -135,21 +210,22 @@ class JWTAuthRecord(models.Model):
 class OTPVerification(models.Model):
     identifier = models.CharField(max_length=255, db_index=True)
     code = models.CharField(max_length=10)
+    magic_token = models.CharField(max_length=128, blank=True, default='', db_index=True)
     purpose = models.CharField(max_length=50, default='login')
     payload = models.JSONField(default=dict)
     attempts = models.IntegerField(default=0)
-    expires_at = models.DateTimeField()
+    expires_at = models.DateTimeField(db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
 
 class AuditLog(models.Model):
     id = models.CharField(primary_key=True, max_length=100, default=uuid.uuid4, editable=False)
-    user_id = models.CharField(max_length=100, null=True, blank=True)
-    event_type = models.CharField(max_length=100)
+    user_id = models.CharField(max_length=100, null=True, blank=True, db_index=True)
+    event_type = models.CharField(max_length=100, db_index=True)
     details = models.JSONField(default=dict)
     ip = models.CharField(max_length=100, default='127.0.0.1')
     user_agent = models.TextField(default='Web Client')
-    timestamp = models.DateTimeField(auto_now_add=True)
+    timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
 
     def to_dict(self):
         return {
@@ -171,15 +247,15 @@ class SocialPost(models.Model):
     thumbnail_url = models.TextField(blank=True, default='')
     media_type = models.CharField(max_length=50, default='image') # image, video
     is_reel = models.BooleanField(default=False)
-    is_archived = models.BooleanField(default=False)
+    is_archived = models.BooleanField(default=False, db_index=True)
     location = models.CharField(max_length=255, blank=True, default='')
     tags = models.JSONField(default=list)
     likes = models.JSONField(default=list)
     bookmarks = models.JSONField(default=list)
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     def to_dict(self):
-        comments = [c.to_dict() for c in self.comments.all().order_by('created_at')]
+        comments = [c.to_dict() for c in sorted(self.comments.all(), key=lambda c: c.created_at)]
         media_list = [self.media_url] if self.media_url else []
         return {
             'id': str(self.id),
@@ -208,7 +284,7 @@ class SocialComment(models.Model):
     text = models.TextField()
     likes = models.JSONField(default=list)
     parent_id = models.CharField(max_length=100, null=True, blank=True)
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     def to_dict(self):
         return {
@@ -236,7 +312,7 @@ class UserNote(models.Model):
     music_thumbnail = models.TextField(blank=True, default='')
     music_embed_url = models.TextField(blank=True, default='')
     created_at = models.DateTimeField(auto_now=True)
-    expires_at = models.DateTimeField()
+    expires_at = models.DateTimeField(db_index=True)
 
     def to_dict(self):
         return {
@@ -259,6 +335,7 @@ class UserNote(models.Model):
 
 
 class Story(models.Model):
+    viewers = models.ManyToManyField(ChitChatUser, related_name="seen_stories", blank=True)
     id = models.CharField(primary_key=True, max_length=100, default=uuid.uuid4, editable=False)
     author = models.ForeignKey(ChitChatUser, on_delete=models.CASCADE, related_name='stories')
     media_url = models.TextField(blank=True, default='')
@@ -267,11 +344,23 @@ class Story(models.Model):
     text_content = models.TextField(blank=True, default='')
     bg_gradient = models.CharField(max_length=150, blank=True, default='')
     text_color = models.CharField(max_length=50, blank=True, default='#FFFFFF')
-    is_archived = models.BooleanField(default=False)
+    is_archived = models.BooleanField(default=False, db_index=True)
     archived_at = models.DateTimeField(null=True, blank=True)
     likes = models.JSONField(default=list)
-    expires_at = models.DateTimeField()
-    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get('update_fields')
+        if self.is_archived and not self.archived_at:
+            self.archived_at = timezone.now()
+            if update_fields is not None:
+                kwargs['update_fields'] = list(set(update_fields) | {'archived_at'})
+        elif not self.is_archived and self.archived_at is not None:
+            self.archived_at = None
+            if update_fields is not None:
+                kwargs['update_fields'] = list(set(update_fields) | {'archived_at'})
+        super().save(*args, **kwargs)
 
     def to_dict(self):
         return {
@@ -304,7 +393,10 @@ class Highlight(models.Model):
     def to_dict(self):
         stories = []
         if self.story_ids:
-            stories = [s.to_dict() for s in Story.objects.filter(id__in=self.story_ids).order_by('created_at')]
+            stories = [
+                s.to_dict()
+                for s in Story.objects.filter(id__in=self.story_ids).select_related('author').order_by('created_at')
+            ]
         return {
             'id': str(self.id),
             'authorId': str(self.author_id),
@@ -320,50 +412,90 @@ class Highlight(models.Model):
 
 class Conversation(models.Model):
     id = models.CharField(primary_key=True, max_length=100, default=uuid.uuid4, editable=False)
-    type = models.CharField(max_length=50, default='direct') # direct, group, community
+    type = models.CharField(max_length=50, default='direct', db_index=True) # direct, group, community
     name = models.CharField(max_length=255, blank=True, default='')
     avatar = models.TextField(blank=True, default='')
     is_private = models.BooleanField(default=True)
     participants = models.JSONField(default=list)
     admins = models.JSONField(default=list)
     pinned_message_id = models.CharField(max_length=100, null=True, blank=True)
+    pinned_message_ids = models.JSONField(default=list)
     unread_count = models.IntegerField(default=0)
     channels = models.JSONField(default=list)
-    invite_code = models.CharField(max_length=100, blank=True, default='')
-    status = models.CharField(max_length=50, default='active') # active, pending_request, declined
-    request_recipient_id = models.CharField(max_length=100, null=True, blank=True)
+    invite_code = models.CharField(max_length=100, blank=True, default='', db_index=True)
+    status = models.CharField(max_length=50, choices=ConversationStatus.choices, default=ConversationStatus.ACTIVE, db_index=True)
+    request_recipient_id = models.CharField(max_length=100, null=True, blank=True, db_index=True)
     request_accepted_at = models.DateTimeField(null=True, blank=True)
-    created_at = models.DateTimeField(auto_now_add=True)
+    retention_seconds = models.IntegerField(default=0)
+    disappearing_mode = models.CharField(max_length=50, blank=True, default='off')
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
-    def to_dict(self, viewer_id=None):
-        last_msg = self.messages.filter(deleted=False).order_by('-created_at').first()
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get('update_fields')
+        extra_fields = set()
+        if self.status == ConversationStatus.ACTIVE:
+            had_pending = bool(self.request_recipient_id)
+            if not had_pending and self.pk and not self.request_accepted_at:
+                prev_status = Conversation.objects.filter(pk=self.pk).values_list('status', flat=True).first()
+                had_pending = prev_status == ConversationStatus.PENDING_REQUEST
+            if had_pending and not self.request_accepted_at:
+                self.request_accepted_at = timezone.now()
+                extra_fields.add('request_accepted_at')
+            if self.request_recipient_id is not None:
+                self.request_recipient_id = None
+                extra_fields.add('request_recipient_id')
+        if update_fields is not None and extra_fields:
+            kwargs['update_fields'] = list(set(update_fields) | extra_fields)
+        super().save(*args, **kwargs)
+
+    def to_dict(self, viewer_id=None, last_msg_provided=False, last_msg_obj=None, user_map=None, pending_sent=None):
+        last_msg = last_msg_obj if last_msg_provided else self.messages.filter(deleted=False).order_by('-created_at').first()
         is_request = (self.status == 'pending_request' and str(self.request_recipient_id) == str(viewer_id)) if viewer_id else (self.status == 'pending_request')
         is_pending_sender = (self.status == 'pending_request' and str(self.request_recipient_id) != str(viewer_id)) if viewer_id else False
+        pinned_ids = list(self.pinned_message_ids or [])
+        if self.pinned_message_id and self.pinned_message_id not in pinned_ids:
+            pinned_ids.append(self.pinned_message_id)
+        parts = [str(p) for p in (self.participants or [])]
+        participant_users = []
+        if user_map is not None:
+            participant_users = [user_map[p] for p in parts if p in user_map]
         return {
             'id': str(self.id),
             'type': self.type,
             'name': self.name,
             'avatar': self.avatar or '/default_avatar.svg',
             'isPrivate': self.is_private,
-            'participants': self.participants or [],
+            'participants': parts,
+            'participantUsers': participant_users,
             'admins': self.admins or [],
-            'pinnedMessageId': self.pinned_message_id,
+            'pinnedMessageId': pinned_ids[-1] if pinned_ids else self.pinned_message_id,
+            'pinnedMessageIds': pinned_ids,
             'unreadCount': self.unread_count,
             'channels': self.channels or [],
             'inviteCode': self.invite_code,
             'status': self.status,
             'isRequest': is_request,
             'requestPendingForSender': is_pending_sender,
+            'remainingRequestMessages': max(0, int(os.getenv('MESSAGE_REQUEST_LIMIT', '1')) -
+                (pending_sent if pending_sent is not None else self.messages.filter(sender_id=viewer_id, deleted=False).count())) if is_pending_sender else None,
             'requestRecipientId': self.request_recipient_id,
+            'retentionSeconds': self.retention_seconds or 0,
+            'disappearingMode': self.disappearing_mode or 'off',
             'lastMessage': last_msg.to_dict() if last_msg else None,
             'createdAt': self.created_at.isoformat() if self.created_at else timezone.now().isoformat(),
         }
 
 
 class Message(models.Model):
+    readers = models.ManyToManyField(ChitChatUser, related_name="seen_messages", blank=True)
+    client_id = models.CharField(max_length=100, null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['conversation', 'sender_id', 'client_id'], name='unique_client_send')]
+
     id = models.CharField(primary_key=True, max_length=100, default=uuid.uuid4, editable=False)
     conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name='messages')
-    sender_id = models.CharField(max_length=100)
+    sender_id = models.CharField(max_length=100, db_index=True)
     sender_name = models.CharField(max_length=255)
     sender_avatar = models.TextField(blank=True, default='')
     text = models.TextField(blank=True, default='')
@@ -371,18 +503,29 @@ class Message(models.Model):
     media_url = models.TextField(blank=True, default='')
     media_name = models.CharField(max_length=255, blank=True, default='')
     file_size = models.BigIntegerField(default=0)
-    status = models.CharField(max_length=50, default='sent') # sent, delivered, read
+    attachments = models.JSONField(default=list)
+    status = models.CharField(max_length=50, choices=MessageStatus.choices, default=MessageStatus.SENT)
     is_secret = models.BooleanField(default=False)
     encrypted_data = models.JSONField(null=True, blank=True)
     reply_to_id = models.CharField(max_length=100, null=True, blank=True)
     forward_from_id = models.CharField(max_length=100, null=True, blank=True)
     pinned = models.BooleanField(default=False)
     reactions = models.JSONField(default=dict) # { emoji: [userId1, userId2] }
-    deleted = models.BooleanField(default=False)
-    created_at = models.DateTimeField(auto_now_add=True)
+    deleted = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def to_dict(self):
+        atts = list(self.attachments or [])
+        if not atts and self.media_url and self.type in ('file', 'image', 'video', 'audio'):
+            cat = 'image' if self.type == 'image' else ('video' if self.type == 'video' else 'file')
+            atts = [{
+                'id': str(self.id),
+                'url': self.media_url,
+                'originalName': self.media_name or os.path.basename(self.media_url),
+                'size': self.file_size,
+                'category': cat,
+            }]
         return {
             'id': str(self.id),
             'conversationId': str(self.conversation_id),
@@ -391,14 +534,18 @@ class Message(models.Model):
             'senderAvatar': self.sender_avatar,
             'text': self.text,
             'type': self.type,
+            'messageType': self.type,
             'mediaUrl': self.media_url,
             'mediaName': self.media_name,
             'fileSize': self.file_size,
+            'attachments': atts,
             'status': self.status,
+            'deliveryState': self.status,
             'isSecret': self.is_secret,
             'encryptedData': self.encrypted_data,
             'replyToId': self.reply_to_id,
             'forwardFromId': self.forward_from_id,
+            'forwardedFrom': self.forward_from_id,
             'pinned': self.pinned,
             'reactions': self.reactions if isinstance(self.reactions, (dict, list)) else {},
             'deleted': self.deleted,
@@ -409,10 +556,10 @@ class Message(models.Model):
 
 class CallSession(models.Model):
     id = models.CharField(primary_key=True, max_length=100, default=uuid.uuid4, editable=False)
-    conversation_id = models.CharField(max_length=100, blank=True, default='')
-    host_id = models.CharField(max_length=100)
+    conversation_id = models.CharField(max_length=100, blank=True, default='', db_index=True)
+    host_id = models.CharField(max_length=100, db_index=True)
     type = models.CharField(max_length=50, default='video') # audio, video, meeting
-    status = models.CharField(max_length=50, default='active') # active, ended, missed
+    status = models.CharField(max_length=50, choices=CallStatus.choices, default=CallStatus.ACTIVE, db_index=True)
     participants = models.JSONField(default=list)
     is_recording = models.BooleanField(default=False)
     live_captions = models.BooleanField(default=False)
@@ -420,11 +567,27 @@ class CallSession(models.Model):
     ended_at = models.DateTimeField(null=True, blank=True)
     duration = models.IntegerField(default=0)
 
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get('update_fields')
+        if self.status in (CallStatus.ENDED, CallStatus.MISSED):
+            self.is_recording = False
+            self.live_captions = False
+            if not self.ended_at:
+                self.ended_at = timezone.now()
+            if update_fields is not None:
+                kwargs['update_fields'] = list(set(update_fields) | {'is_recording', 'live_captions', 'ended_at'})
+        super().save(*args, **kwargs)
+
+    @property
+    def is_group(self):
+        return any(isinstance(p, dict) and 'callState' in p for p in self.participants or [])
+
     def to_dict(self):
         return {
             'id': str(self.id),
             'conversationId': self.conversation_id,
             'hostId': self.host_id,
+            'isGroup': self.is_group,
             'type': self.type,
             'status': self.status,
             'participants': self.participants or [],
@@ -438,25 +601,33 @@ class CallSession(models.Model):
 
 class CloudFile(models.Model):
     id = models.CharField(primary_key=True, max_length=100, default=uuid.uuid4, editable=False)
+    share_token = models.UUIDField(null=True, unique=True, editable=False)
+    share_expires = models.DateTimeField(null=True)
     original_name = models.CharField(max_length=255)
     filename = models.CharField(max_length=255)
     url = models.TextField()
     size = models.BigIntegerField(default=0)
     mime_type = models.CharField(max_length=150, default='application/octet-stream')
-    folder_id = models.CharField(max_length=100, null=True, blank=True)
-    uploaded_by = models.CharField(max_length=100)
+    folder_id = models.CharField(max_length=100, null=True, blank=True, db_index=True)
+    uploaded_by = models.CharField(max_length=100, db_index=True)
     is_favorite = models.BooleanField(default=False)
     tags = models.JSONField(default=list)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def to_dict(self):
+        from django.core import signing
         return {
             'id': str(self.id),
             'originalName': self.original_name,
+            'shareExpires': self.share_expires.isoformat() if self.share_expires else None,
             'filename': self.filename,
-            'url': self.url,
+            'url': self.url if not self.filename.startswith('drive-') else
+                f'/api/files/{self.pk}/preview?ticket=' + signing.dumps(str(self.pk), salt='drive-preview'),
             'size': self.size,
             'mimeType': self.mime_type,
+            'category': self.mime_type.split('/')[0] if self.mime_type.startswith(('image/', 'audio/', 'video/'))
+                        else 'pdf' if self.mime_type == 'application/pdf'
+                        else 'archive' if self.original_name.lower().endswith(('.zip', '.rar', '.7z')) else 'document',
             'folderId': self.folder_id,
             'uploadedBy': self.uploaded_by,
             'isFavorite': self.is_favorite,
@@ -481,6 +652,8 @@ class CloudFolder(models.Model):
 
 
 class Note(models.Model):
+    workspace = models.CharField(max_length=255, default='Shared Workspace', blank=True)
+    revision = models.PositiveIntegerField(default=0)
     id = models.CharField(primary_key=True, max_length=100, default=uuid.uuid4, editable=False)
     title = models.CharField(max_length=255, default='Untitled Note')
     content = models.TextField(blank=True, default='')
@@ -499,6 +672,8 @@ class Note(models.Model):
             'authorId': self.author_id,
             'authorName': self.author_name,
             'lastEditedBy': self.last_edited_by,
+            'workspace': self.workspace,
+            'revision': self.revision,
             'sharedWith': self.shared_with or [],
             'createdAt': self.created_at.isoformat() if self.created_at else timezone.now().isoformat(),
             'updatedAt': self.updated_at.isoformat() if self.updated_at else timezone.now().isoformat(),
@@ -509,11 +684,12 @@ class ProductivityTask(models.Model):
     id = models.CharField(primary_key=True, max_length=100, default=uuid.uuid4, editable=False)
     title = models.CharField(max_length=255)
     description = models.TextField(blank=True, default='')
-    status = models.CharField(max_length=50, default='todo') # todo, in_progress, review, done
+    status = models.CharField(max_length=50, choices=TaskStatus.choices, default=TaskStatus.TODO, db_index=True)
     priority = models.CharField(max_length=50, default='medium') # low, medium, high, urgent
     due_date = models.CharField(max_length=100, blank=True, default='')
-    assignee_id = models.CharField(max_length=100, blank=True, default='')
+    assignee_id = models.CharField(max_length=100, blank=True, default='', db_index=True)
     assignee_name = models.CharField(max_length=255, blank=True, default='')
+    creator_id = models.CharField(max_length=100, blank=True, default='', db_index=True)
     conversation_id = models.CharField(max_length=100, blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -527,6 +703,7 @@ class ProductivityTask(models.Model):
             'dueDate': self.due_date,
             'assigneeId': self.assignee_id,
             'assigneeName': self.assignee_name,
+            'creatorId': self.creator_id,
             'conversationId': self.conversation_id,
             'createdAt': self.created_at.isoformat() if self.created_at else timezone.now().isoformat(),
         }
@@ -581,6 +758,7 @@ class Announcement(models.Model):
 
 
 class Workflow(models.Model):
+    trigger_keyword = models.CharField(max_length=255, blank=True, default='')
     id = models.CharField(primary_key=True, max_length=100, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=255)
     trigger = models.CharField(max_length=255)
@@ -594,8 +772,9 @@ class Workflow(models.Model):
             'id': str(self.id),
             'name': self.name,
             'trigger': self.trigger,
+            'triggerKeyword': self.trigger_keyword,
             'action': self.action,
-            'active': self.active,
+            'active': bool(self.active and self.trigger_keyword),
             'createdBy': self.created_by,
             'createdAt': self.created_at.isoformat() if self.created_at else timezone.now().isoformat(),
         }
@@ -609,24 +788,29 @@ class WhiteboardStroke(models.Model):
 
 class Notification(models.Model):
     id = models.CharField(primary_key=True, max_length=100, default=uuid.uuid4, editable=False)
-    user_id = models.CharField(max_length=100)
+    user_id = models.CharField(max_length=100, db_index=True)
     type = models.CharField(max_length=100)
     title = models.CharField(max_length=255)
     body = models.TextField()
     priority = models.CharField(max_length=50, default='normal')
-    actor_id = models.CharField(max_length=100, null=True, blank=True)
+    actor_id = models.CharField(max_length=100, null=True, blank=True, db_index=True)
     conversation_id = models.CharField(max_length=100, null=True, blank=True)
     link = models.TextField(null=True, blank=True)
     metadata = models.JSONField(default=dict, blank=True)
-    read = models.BooleanField(default=False)
-    snoozed_until = models.DateTimeField(null=True, blank=True)
-    created_at = models.DateTimeField(auto_now_add=True)
+    read = models.BooleanField(default=False, db_index=True)
+    snoozed_until = models.DateTimeField(null=True, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
-    def to_dict(self):
+    class Meta:
+        indexes = [
+            models.Index(fields=['user_id', '-created_at']),
+        ]
+
+    def to_dict(self, actor_map=None):
         actor_data = None
         if self.actor_id:
-            try:
-                actor_user = ChitChatUser.objects.filter(id=self.actor_id).first()
+            if actor_map is not None:
+                actor_user = actor_map.get(str(self.actor_id))
                 if actor_user:
                     actor_data = {
                         'id': str(actor_user.id),
@@ -635,8 +819,19 @@ class Notification(models.Model):
                         'avatar': actor_user.avatar_url or '/default_avatar.svg',
                         'isVerified': actor_user.is_verified,
                     }
-            except Exception:
-                pass
+            else:
+                try:
+                    actor_user = ChitChatUser.objects.filter(id=self.actor_id).first()
+                    if actor_user:
+                        actor_data = {
+                            'id': str(actor_user.id),
+                            'username': actor_user.username,
+                            'fullName': actor_user.full_name,
+                            'avatar': actor_user.avatar_url or '/default_avatar.svg',
+                            'isVerified': actor_user.is_verified,
+                        }
+                except Exception:
+                    pass
         return {
             'id': str(self.id),
             'userId': self.user_id,
@@ -656,9 +851,35 @@ class Notification(models.Model):
 
 
 class UserBlock(models.Model):
-    user_id = models.CharField(max_length=100)
-    target_user_id = models.CharField(max_length=100)
+    user_id = models.CharField(max_length=100, db_index=True)
+    target_user_id = models.CharField(max_length=100, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['user_id', 'target_user_id']),
+        ]
+
+
+class UserFollow(models.Model):
+    """Indexed relational social graph edge for scalable follower/following pagination."""
+    follower = models.ForeignKey(
+        ChitChatUser, on_delete=models.CASCADE, related_name='following_edges'
+    )
+    following = models.ForeignKey(
+        ChitChatUser, on_delete=models.CASCADE, related_name='follower_edges'
+    )
+    status = models.CharField(max_length=16, default='accepted', db_index=True)  # accepted | pending
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['follower', 'following'], name='uniq_user_follow_edge'),
+        ]
+        indexes = [
+            models.Index(fields=['follower', 'status', '-created_at']),
+            models.Index(fields=['following', 'status', '-created_at']),
+        ]
 
 
 class UserReport(models.Model):
@@ -667,7 +888,7 @@ class UserReport(models.Model):
     target_user_id = models.CharField(max_length=100)
     reason = models.CharField(max_length=255)
     details = models.TextField(blank=True, default='')
-    status = models.CharField(max_length=50, default='pending')
+    status = models.CharField(max_length=50, choices=ReportStatus.choices, default=ReportStatus.PENDING)
     created_at = models.DateTimeField(auto_now_add=True)
 
 
@@ -718,9 +939,33 @@ class TransactionalOutbox(models.Model):
     topic = models.CharField(max_length=100)
     key = models.CharField(max_length=255)
     payload = models.JSONField(default=dict)
-    processed = models.BooleanField(default=False)
-    created_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=50, choices=OutboxStatus.choices, default=OutboxStatus.PENDING, db_index=True)
+    processed = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     processed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['processed', 'created_at']),
+            models.Index(fields=['status', 'created_at']),
+        ]
+
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get('update_fields')
+        if self.status == OutboxStatus.PROCESSED:
+            self.processed = True
+            if not self.processed_at:
+                self.processed_at = timezone.now()
+        elif self.processed and self.status == OutboxStatus.PENDING:
+            self.status = OutboxStatus.PROCESSED
+            if not self.processed_at:
+                self.processed_at = timezone.now()
+        else:
+            self.processed = False
+            self.processed_at = None
+        if update_fields is not None:
+            kwargs['update_fields'] = list(set(update_fields) | {'status', 'processed', 'processed_at'})
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.topic}:{self.key}"

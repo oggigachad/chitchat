@@ -1,0 +1,7 @@
+*
+!requirements.txt
+!manage.py
+!chitchat_api/
+!chitchat_backend/
+**/__pycache__/
+**/*.pyc

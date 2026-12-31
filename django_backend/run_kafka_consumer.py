@@ -18,7 +18,7 @@ def ensure_opensearch_indices():
     """
     Ensures required search indices exist in OpenSearch.
     """
-    indices = ['posts', 'messages', 'users']
+    indices = ['chitchat-posts', 'messages', 'users']
     for idx in indices:
         try:
             check_res = requests.head(f"{OPENSEARCH_URL}/{idx}", timeout=3.0)
@@ -83,7 +83,7 @@ async def run_consumer():
                 if event in ['post:new', 'post:updated', 'post:archive_changed']:
                     post_id = data.get('id') or data.get('postId')
                     if post_id:
-                        index_to_opensearch('posts', str(post_id), {
+                        index_to_opensearch('chitchat-posts', str(post_id), {
                             'id': str(post_id),
                             'caption': data.get('caption', ''),
                             'authorId': data.get('authorId', ''),
