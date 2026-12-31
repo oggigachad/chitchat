@@ -1,13 +1,13 @@
 <p align="center">
   <a href="https://biasloop.in">
-    <img src="docs/logo.svg" alt="ChitChat Logo" width="84" height="84" />
+    <img src="docs/logo.svg" alt="ChitChat by biasloop.in — Open-Source Instagram & Messaging Alternative Logo" width="84" height="84" />
   </a>
 </p>
 
-<h1 align="center">ChitChat</h1>
+<h1 align="center">ChitChat — Open-Source Social Media, Real-Time Chat &amp; Video Calling Platform</h1>
 
 <p align="center">
-  <strong>by <a href="https://biasloop.in">biasloop.in</a></strong>
+  <strong>Built by <a href="https://biasloop.in">biasloop.in</a> — A self-hosted, privacy-first open-source alternative to Instagram &amp; WhatsApp.</strong>
 </p>
 
 <div align="center">
@@ -24,62 +24,83 @@
 
 <p align="center">
   <strong>Social media, reimagined.</strong><br/>
-  Real-time messaging, short-form ChitClips, 24-hour status notes, voice &amp; video calls with screen share, AirDrop QR sharing, and personal cloud drive — built open-source for real human connection.
+  ChitChat combines an open-source <strong>social media feed</strong>, <strong>short-form video Reels (ChitClips)</strong>, <strong>24-hour status notes with music</strong>, <strong>real-time Socket.IO messaging</strong>, <strong>WebRTC voice &amp; video calls with screen sharing</strong>, <strong>AirDrop QR file sharing</strong>, and a <strong>personal cloud drive</strong> — powered by <strong>React 18, TypeScript, Django 5, PostgreSQL, Redis, and Docker</strong>.
 </p>
 
 ## Table of Contents
 
 - [Why We Made ChitChat Open Source](#why-open-source)
-- [Screenshots](#screenshots)
+- [Live Product Screenshots](#screenshots)
+- [ChitChat vs. Closed Social Media Platforms](#comparison)
 - [Core Features](#features)
 - [System Architecture](#architecture)
 - [Tech Stack](#tech-stack)
 - [Scalability & Capacity](#scalability)
 - [Security & Privacy](#security)
 - [Project Structure](#structure)
-- [Quick Start](#getting-started)
+- [Quick Start (Self-Host with Docker)](#getting-started)
 - [Available Commands](#commands)
+- [Frequently Asked Questions (FAQ)](#faq)
 - [Contributing & Community](#contributing)
 
 ---
 
 ## Why We Made ChitChat Open Source <a name="why-open-source"></a>
 
-Most social platforms today are closed boxes driven by opaque algorithms, noisy feeds, and locked-in ecosystems.
+Most social networks today are closed black boxes driven by opaque engagement algorithms, noisy feeds, and locked-in data silos.
 
-We created **ChitChat** at **[biasloop.in](https://biasloop.in)** and opened it up because we wanted to **build genuine connections** — both between people who use the app and with developers, designers, and creators around the world who want to shape a better social platform together.
+We created **ChitChat** at **[biasloop.in](https://biasloop.in)** and made it open source because we wanted to **build genuine human connections** — both for people who want a calmer, privacy-first social app and for developers, designers, and creators who want to collaborate on an open-source social media platform together.
 
 - **Built for real connections**: Mutual-follow privacy, distraction-free direct messaging, live voice & video calls, and 24-hour thought notes.
-- **Open & transparent**: Explore the full frontend, Django 5 ASGI backend, real-time Socket.IO signaling, and scalable data models.
-- **Community-driven**: Fork it, self-host it, report bugs, suggest features, or open a pull request to help build the future of social communication.
+- **Open & transparent**: Inspect the entire React + TypeScript frontend, Django 5 ASGI backend, Socket.IO real-time signaling, and PostgreSQL schema.
+- **Self-hostable & community-driven**: Fork it, deploy it on your own infrastructure, or open a pull request to help build the future of open social networking.
 
 ---
 
-## Screenshots <a name="screenshots"></a>
+## Live Product Screenshots <a name="screenshots"></a>
 
-### Landing & Overview
-![ChitChat Landing Page](docs/screenshots/landing.png)
+### Landing Page & Product Overview
+![ChitChat Open-Source Social Media Platform Landing Page](docs/screenshots/landing.png)
 
-### Real-Time Messaging, Notes & Inline Post Sharing
-![ChitChat Direct Messaging](docs/screenshots/messaging.jpg)
+### Real-Time Direct Messaging, Thought Notes & Inline Post Sharing
+![ChitChat Real-Time Direct Messaging with Thought Notes and Inline Shared Posts](docs/screenshots/messaging.jpg)
 
-| Social Spaces & ChitClips | Call Studio & Cloud Workspace |
+| 24-Hour Thought Notes with Music | Live WebRTC Voice & Video Call |
 | :---: | :---: |
-| ![ChitChat Spaces](docs/screenshots/spaces.png) | ![ChitChat Call Studio](docs/screenshots/call-studio.png) |
+| ![ChitChat 24-Hour Status Notes Modal with Music Tag](docs/screenshots/notes-modal.png) | ![ChitChat Live WebRTC Video and Audio Call Interface](docs/screenshots/call-live.png) |
 
-### Authentication & Privacy-First Sign-In
-![ChitChat Sign In](docs/screenshots/auth.png)
+| Instant Voice & Video Call Rooms | Call Studio & Cloud Workspace |
+| :---: | :---: |
+| ![ChitChat Instant Voice and Video Call Rooms and Call History](docs/screenshots/call-rooms.jpg) | ![ChitChat Call Studio and Personal Cloud Drive Showcase](docs/screenshots/call-studio.png) |
+
+| Social Spaces & Short-Form ChitClips | Privacy-First Authentication & Sign-In |
+| :---: | :---: |
+| ![ChitChat Social Spaces and Short-Form Video ChitClips](docs/screenshots/spaces.png) | ![ChitChat Authentication and Sign-In Screen](docs/screenshots/auth.png) |
+
+---
+
+## ChitChat vs. Closed Social Media Platforms <a name="comparison"></a>
+
+| Capability | ChitChat (by biasloop.in) | Closed Social Networks |
+| :--- | :---: | :---: |
+| **Open-Source & Self-Hostable** | Yes (Full React + Django stack) | No |
+| **Real-Time Messaging + Disappearing Mode** | Yes (Socket.IO + delivery ticks) | Limited / Closed |
+| **Mutual-Follow Call & DM Privacy** | Yes (1-request cap for non-mutuals) | Often spam-prone |
+| **WebRTC Voice, Video & Screen Share** | Yes (Built-in Call Studio) | Fragmented across apps |
+| **Short-Form Video (ChitClips) + Notes** | Yes | Yes (Ad-heavy) |
+| **AirDrop QR Sharing & Cloud Drive** | Yes (Built-in) | No |
+| **Full Data & Infrastructure Ownership** | Yes (PostgreSQL + Redis + MinIO) | No |
 
 ---
 
 ## Core Features <a name="features"></a>
 
-- **Direct & Group Messaging**: Real-time Socket.IO chat with sent (`✓`) & delivered (`✓✓`) ticks, emoji & GIF picker, inline post/ChitClip sharing, and per-chat disappearing messages.
-- **Mutual-Follow Privacy**: Only mutually following users can freely call or message each other. Non-mutual accounts are limited to a single message request.
-- **Call Studio (Voice, Video & Screen Share)**: Full-screen 1-on-1 and small-group WebRTC calls with screen sharing, floating emoji reactions, invite-to-call, calling/ringing state detection, and 30-second auto-timeout.
-- **ChitClips, Feed & Smart Search**: Photo/video posts, vertical short-form ChitClips, 24-hour thought notes with music, comments, likes, bookmarks, and interest-ranked search.
-- **AirDrop QR & Cloud Drive**: Instant QR profile/file sharing with nearby device discovery (`<= 5 km` via Redis-backed presence) and personal cloud storage.
-- **Security Alerts & Themes**: Real-time login notifications with IP/location details, anti-spam rate limiting, report/block controls, and Dark/Light mode.
+- **Real-Time Direct & Group Messaging**: Socket.IO chat with sent (`✓`) & delivered (`✓✓`) ticks, emoji & GIF picker, inline post/ChitClip sharing, and per-conversation disappearing messages.
+- **Mutual-Follow Privacy & Anti-Spam**: Only mutually following users can freely call or message each other; non-mutual accounts are capped at a single message request.
+- **WebRTC Call Studio (Voice, Video & Screen Share)**: Full-screen 1-on-1 and small-group calls with screen sharing, floating emoji reactions, invite-to-call, calling/ringing state detection, and 30-second auto-timeout.
+- **Social Feed, ChitClips & Smart Search**: Photo/video posts, vertical short-form ChitClips (Reels alternative), 24-hour thought notes with music, comments, likes, bookmarks, and interest-ranked discovery.
+- **AirDrop QR & Personal Cloud Drive**: Instant QR profile/file sharing with nearby device discovery (`<= 5 km` via Redis-backed presence) and encrypted cloud storage.
+- **Real-Time Security Alerts & Themes**: Login notifications with IP/location details, automated anti-spam rate limiting, report/block controls, and Dark/Light themes.
 
 ---
 
@@ -101,11 +122,10 @@ flowchart LR
     Celery --> PG
 ```
 
-**How it works under the hood:**
-1. **API & Proxy Layer**: Vite (`frontend/vite.config.ts`) proxies `/api`, `/uploads`, `/chitchat-media`, `/admin`, and `/socket.io` to the Daphne ASGI server (`127.0.0.1:4000`).
-2. **Real-Time Engine (`sio.py`)**: Handles presence heartbeats, chat delivery ticks, WebRTC signaling (`call:offer`, `call:answer`, `call:ice`), and AirDrop discovery. Uses `AsyncRedisManager` for multi-worker pub/sub when Redis is reachable, with automatic single-node fallback.
-3. **Indexed Social Graph (`models.py`)**: PostgreSQL stores users, posts, messages, notifications, `UserBlock`, and indexed `UserFollow` edges (`UniqueConstraint(follower, following)` + composite indexes) for fast pagination.
-4. **Sandboxed Media Pipeline (`urls.py`)**: UUID filenames with canonical `os.path.realpath` traversal guards, `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff`, and `Cache-Control: public, max-age=86400, immutable`.
+1. **API & Proxy Layer**: Vite (`frontend/vite.config.ts`) proxies `/api`, `/uploads`, `/chitchat-media`, `/admin`, and `/socket.io` to Daphne (`127.0.0.1:4000`).
+2. **Real-Time Engine (`sio.py`)**: Routes presence heartbeats, delivery ticks, WebRTC signaling (`call:offer`, `call:answer`, `call:ice`), and AirDrop discovery. Uses `AsyncRedisManager` for multi-worker pub/sub when Redis is reachable, with automatic single-node fallback.
+3. **Indexed Social Graph (`models.py`)**: PostgreSQL stores users, posts, messages, notifications, `UserBlock`, and indexed `UserFollow` edges (`UniqueConstraint(follower, following)` + composite indexes) for fast SQL pagination.
+4. **Sandboxed Media Pipeline (`urls.py`)**: UUID filenames with canonical `os.path.realpath` traversal guards, `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff`, and immutable caching (`max-age=86400, immutable`).
 
 ---
 
@@ -125,8 +145,6 @@ flowchart LR
 ---
 
 ## Scalability & Capacity <a name="scalability"></a>
-
-Estimated capacity targets by deployment topology (assuming ~10–15% concurrent active users on standard 2–4 vCPU nodes):
 
 | Deployment Tier | Topology | Registered Users | Concurrent Online Users | Next Scaling Step |
 | :--- | :--- | :--- | :--- | :--- |
@@ -172,7 +190,7 @@ chitchat/
 
 ---
 
-## Quick Start <a name="getting-started"></a>
+## Quick Start (Self-Host with Docker) <a name="getting-started"></a>
 
 ```bash
 # 1. Clone the repository
@@ -213,8 +231,24 @@ npm run dev
 
 ---
 
+## Frequently Asked Questions (FAQ) <a name="faq"></a>
+
+**What is ChitChat?**  
+ChitChat (by [biasloop.in](https://biasloop.in)) is a full-stack, open-source social media and real-time communication platform built with React, TypeScript, Django 5, PostgreSQL, Redis, Socket.IO, and WebRTC.
+
+**Can I self-host ChitChat as an open-source Instagram or WhatsApp alternative?**  
+Yes. You can run the complete stack locally or on your own server using Docker Compose (`npm run infra:up`) with PostgreSQL, Redis, and MinIO.
+
+**How does ChitChat prevent spam and unwanted calls?**  
+Only mutual followers can call or message freely. Non-mutual users are restricted to a single message request, backed by automated rate limiting and instant block/report controls.
+
+---
+
 ## Contributing & Community <a name="contributing"></a>
 
 Built with care by **[biasloop.in](https://biasloop.in)**.
 
-Contributions, bug reports, and ideas are always welcome — star the repo, open an [issue](https://github.com/oggigachad/chitchat/issues), or submit a pull request to help shape ChitChat together.
+Star the repo, open an [issue](https://github.com/oggigachad/chitchat/issues), or submit a pull request to help build ChitChat together.
+
+> **Recommended GitHub Repository Topics (for discoverability):**  
+> `open-source` `instagram-alternative` `social-media` `realtime-chat` `webrtc` `socketio` `react` `typescript` `django` `postgresql` `redis` `self-hosted` `video-calling` `biasloop`
